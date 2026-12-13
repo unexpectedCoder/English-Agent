@@ -245,6 +245,23 @@ class TranscriptRead(BaseModel):
     transcript: str
 
 
+class QuickItemCreate(BaseModel):
+    """Free-form intake: a word or phrase, optionally with context.
+
+    The learner may speak or type the whole thing in one go, for example
+    "on the whole - I heard it in a meeting". The server asks the model to
+    extract the item and its context, so no manual classification is needed.
+    """
+
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class SpeechCreate(BaseModel):
+    """Short English text to speak back to the learner."""
+
+    text: str = Field(min_length=1, max_length=1200)
+
+
 class WeeklyPeriodRead(BaseModel):
     """Half-open UTC window covered by a weekly report."""
 

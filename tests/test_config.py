@@ -18,6 +18,11 @@ LLM_ENV_VARS = (
     "TRANSCRIBE_MODEL",
     "TRANSCRIBE_BASE_URL",
     "TRANSCRIBE_TIMEOUT_SECONDS",
+    "TTS_MODEL",
+    "TTS_BASE_URL",
+    "TTS_TIMEOUT_SECONDS",
+    "TTS_VOICE",
+    "TTS_SPEED",
 )
 
 
@@ -99,3 +104,51 @@ def test_blank_transcribe_timeout_stays_none(monkeypatch):
     monkeypatch.setenv("TRANSCRIBE_TIMEOUT_SECONDS", "  ")
 
     assert get_settings().transcribe_timeout_seconds is None
+
+
+def test_speech_output_is_disabled_by_default():
+    settings = get_settings()
+
+    assert settings.tts_model == ""
+    assert settings.tts_base_url == ""
+    assert settings.tts_timeout_seconds is None
+    assert settings.tts_voice == "alloy"
+    assert settings.tts_speed == pytest.approx(0.85)
+
+
+def test_speech_settings_are_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("TTS_MODEL", "tts-1")
+    monkeypatch.setenv("TTS_BASE_URL", "http://local/v1")
+    monkeypatch.setenv("TTS_TIMEOUT_SECONDS", "12.5")
+    monkeypatch.setenv("TTS_VOICE", "nova")
+    monkeypatch.setenv("TTS_SPEED", "1.2")
+
+    settings = get_settings()
+
+    assert settings.tts_model == "tts-1"
+    assert settings.tts_base_url == "http://local/v1"
+    assert settings.tts_timeout_seconds == pytest.approx(12.5)
+    assert settings.tts_voice == "nova"
+    assert settings.tts_speed == pytest.approx(1.2)
+
+
+def test_blank_tts_voice_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv("TTS_VOICE", "  ")
+
+    assert get_settings().tts_voice == "alloy"
+
+
+def test_blank_tts_speed_omits_the_parameter(monkeypatch):
+    monkeypatch.setenv("TTS_SPEED", "  ")
+
+    assert get_settings().tts_speed is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [("0.1", 0.25), ("-3", 0.25), ("9", 4.0)],
+)
+def test_tts_speed_is_clamped(monkeypatch, raw, expected):
+    monkeypatch.setenv("TTS_SPEED", raw)
+
+    assert get_settings().tts_speed == pytest.approx(expected)

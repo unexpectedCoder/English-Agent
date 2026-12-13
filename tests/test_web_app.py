@@ -41,6 +41,56 @@ def test_app_js_transcribes_without_auto_submitting(client):
     assert not _CYRILLIC.search(body)
 
 
+def test_app_page_offers_voice_first_item_intake(client):
+    body = client.get("/app").text
+
+    assert 'id="item-form"' in body
+    assert 'id="item-text"' in body
+    assert 'id="item-mic"' in body
+    assert 'id="add-item-button"' in body
+    assert 'maxlength="2000"' in body
+    assert 'id="item-type"' not in body
+    assert 'id="item-definition"' not in body
+    assert "Add a word or phrase" in body
+    assert body.index('id="add-item-button"') < body.index("</form>")
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_adds_items_without_starting_a_drill(client):
+    body = client.get("/app/static/app.js").text
+
+    assert '"/items/quick"' in body
+    assert "async function addItem(" in body
+    assert 'ui.addItemButton.addEventListener("click"' in body
+    assert "Meaning:" in body
+    assert not _CYRILLIC.search(body)
+
+    add_item = body.split("async function addItem(", 1)[1].split("\n}\n", 1)[0]
+    assert "/items/quick" in add_item
+    assert "startDrill" not in add_item
+
+
+def test_app_js_supports_voice_intake_and_spoken_replies(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "MediaRecorder" in body
+    assert "getUserMedia" in body
+    assert '"/transcribe"' in body
+    assert '"/speak"' in body
+    assert "speechSynthesis" in body
+    assert "utterance.rate = 0.85" in body
+    assert "insertTranscript" in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_hints_at_adding_items_when_nothing_is_due(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "Nothing is due right now." in body
+    assert "Add a word or phrase above" in body
+    assert not _CYRILLIC.search(body)
+
+
 def test_report_page_is_served(client):
     response = client.get("/app/report")
 

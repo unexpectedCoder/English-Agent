@@ -31,6 +31,35 @@
           Start a drill
         </button>
         <a class="link" href="/app/report">Weekly report</a>
+
+        <form id="item-form" class="item-form" novalidate>
+          <p class="eyebrow">Add a word or phrase</p>
+          <label class="field">
+            <span class="field-label">Say or type it, and add context if you like</span>
+            <textarea
+              id="item-text"
+              class="item-text"
+              rows="3"
+              maxlength="2000"
+              placeholder="e.g. on the whole - I heard it in a meeting today"
+            ></textarea>
+          </label>
+          <div class="item-actions">
+            <button
+              id="item-mic"
+              class="secondary"
+              type="button"
+              aria-pressed="false"
+              aria-label="Record a word or phrase"
+            >
+              Record
+            </button>
+            <button id="add-item-button" class="primary" type="button">
+              Add
+            </button>
+          </div>
+        </form>
+
         <p id="start-note" class="note" hidden></p>
       </section>
 

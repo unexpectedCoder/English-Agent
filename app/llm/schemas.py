@@ -140,3 +140,69 @@ def limit_corrections(
             "vocabulary_feedback": vocabulary_feedback,
         }
     )
+
+
+# Item types a text drill can actually target. Kept in sync with
+# ``SUPPORTED_TARGET_TYPES`` in ``app.drill_service`` by a test, so the intake
+# form can never produce an item that can never be drilled.
+DrillableItemType = Literal[
+    "word",
+    "expression",
+    "collocation",
+    "idiom",
+    "phrasal_verb",
+    "grammar",
+    "personal_error",
+]
+
+
+class QuickItemPayload(StrictModel):
+    """One item prepared from the learner's free-form word/phrase input.
+
+    ``value`` must be copied verbatim from the input; the server re-checks
+    that. When the input cannot be used as an English item, ``valid`` is
+    ``false`` and the other fields are empty.
+    """
+
+    valid: bool
+    value: str | None = Field(default=None, max_length=500)
+    context: str | None = Field(default=None, max_length=2000)
+    item_type: DrillableItemType | None = None
+    definition_en: str | None = Field(default=None, max_length=400)
+    explanation_en: str | None = Field(default=None, max_length=400)
+    reason_en: str | None = Field(default=None, max_length=300)
+
+    @field_validator(
+        "value",
+        "context",
+        "definition_en",
+        "explanation_en",
+        "reason_en",
+    )
+    @classmethod
+    def reject_cyrillic(cls, value: str | None) -> str | None:
+        if value and _CYRILLIC.search(value):
+            raise ValueError("Text shown to the learner must be English only.")
+        return value
+
+    @model_validator(mode="after")
+    def normalize(self) -> "QuickItemPayload":
+        if self.valid:
+            if not (self.value or "").strip():
+                raise ValueError("value is required when valid is true")
+            if self.item_type is None:
+                raise ValueError("item_type is required when valid is true")
+            if not (self.definition_en or "").strip():
+                raise ValueError(
+                    "definition_en is required when valid is true"
+                )
+            self.reason_en = None
+        else:
+            if not (self.reason_en or "").strip():
+                raise ValueError("reason_en is required when valid is false")
+            self.value = None
+            self.context = None
+            self.item_type = None
+            self.definition_en = None
+            self.explanation_en = None
+        return self

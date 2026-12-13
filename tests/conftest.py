@@ -15,8 +15,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.config import Settings, get_settings
 from app.database import Base, get_db
-from app.main import app, get_llm_client, get_transcriber
+from app.main import app, get_llm_client, get_speech, get_transcriber
 from tests.fake_llm import FakeLLMClient
+from tests.fake_speech import FakeSpeechSynthesizer
 from tests.fake_transcriber import FakeTranscriber
 
 
@@ -65,6 +66,10 @@ def settings() -> Settings:
         transcribe_model="fake-transcribe-model",
         transcribe_base_url="http://fake.local/v1",
         transcribe_timeout_seconds=5.0,
+        tts_model="fake-tts-model",
+        tts_base_url="http://fake.local/v1",
+        tts_timeout_seconds=5.0,
+        tts_voice="alloy",
     )
 
 
@@ -79,7 +84,12 @@ def fake_transcriber() -> FakeTranscriber:
 
 
 @pytest.fixture()
-def client(session_factory, settings, fake_llm, fake_transcriber):
+def fake_speech() -> FakeSpeechSynthesizer:
+    return FakeSpeechSynthesizer()
+
+
+@pytest.fixture()
+def client(session_factory, settings, fake_llm, fake_transcriber, fake_speech):
     def override_get_db():
         session = session_factory()
         try:
@@ -91,6 +101,7 @@ def client(session_factory, settings, fake_llm, fake_transcriber):
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
     app.dependency_overrides[get_transcriber] = lambda: fake_transcriber
+    app.dependency_overrides[get_speech] = lambda: fake_speech
 
     with TestClient(app) as test_client:
         yield test_client

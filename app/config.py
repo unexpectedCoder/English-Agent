@@ -39,6 +39,17 @@ class Settings:
     transcribe_base_url: str = ""
     transcribe_timeout_seconds: float | None = None
 
+    # Speech output mirrors voice input. When ``tts_model`` is empty the
+    # speech endpoint reports that it is not configured and the learner UI
+    # falls back to the browser's built-in voice, so nothing breaks.
+    tts_model: str = ""
+    tts_base_url: str = ""
+    tts_timeout_seconds: float | None = None
+    tts_voice: str = "alloy"
+    # Playback speed. ``None`` omits the provider parameter for endpoints
+    # that reject it; 0.85 is a little slower than normal speech.
+    tts_speed: float | None = 0.85
+
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
@@ -78,10 +89,19 @@ def _env_float(name: str, default: float) -> float:
     return float(os.getenv(name, str(default)))
 
 
-def _env_optional_float(name: str) -> float | None:
-    """Read a float that stays ``None`` when the variable is unset/blank."""
+def _env_optional_float(
+    name: str,
+    default: float | None = None,
+) -> float | None:
+    """Read a float that is ``None`` when unset/blank.
+
+    ``default`` applies only when the variable is unset; an explicitly blank
+    value still means ``None`` (used to omit a provider parameter).
+    """
     raw = os.getenv(name)
-    if raw is None or not raw.strip():
+    if raw is None:
+        return default
+    if not raw.strip():
         return None
     return float(raw)
 
@@ -113,4 +133,15 @@ def get_settings() -> Settings:
         transcribe_timeout_seconds=_env_optional_float(
             "TRANSCRIBE_TIMEOUT_SECONDS"
         ),
+        tts_model=os.getenv("TTS_MODEL", "").strip(),
+        tts_base_url=os.getenv("TTS_BASE_URL", "").strip(),
+        tts_timeout_seconds=_env_optional_float("TTS_TIMEOUT_SECONDS"),
+        tts_voice=os.getenv("TTS_VOICE", "alloy").strip() or "alloy",
+        tts_speed=_clamp_speed(_env_optional_float("TTS_SPEED", 0.85)),
     )
+
+
+def _clamp_speed(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return min(4.0, max(0.25, value))

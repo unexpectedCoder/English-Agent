@@ -27,8 +27,22 @@ from app.drill_service import (
     generate_drill,
     submit_response,
 )
+from app.item_intake import (
+    ItemIntakeError,
+    ItemNotEnglishError,
+    prepare_item,
+)
 from app.llm.openai_compat import OpenAICompatibleClient
 from app.llm.protocol import LLMClient, LLMConfigError, LLMError
+from app.llm.speech import (
+    NOT_CONFIGURED_DETAIL as SPEECH_NOT_CONFIGURED_DETAIL,
+    SPEECH_CONTENT_TYPE,
+    UNAVAILABLE_DETAIL as SPEECH_UNAVAILABLE_DETAIL,
+    OpenAISpeechSynthesizer,
+    SpeechConfigError,
+    SpeechError,
+    SpeechSynthesizer,
+)
 from app.llm.transcription import (
     NOT_CONFIGURED_DETAIL,
     UNAVAILABLE_DETAIL,
@@ -39,7 +53,14 @@ from app.llm.transcription import (
     filename_for,
 )
 from app.migrations import ensure_learning_item_stage
-from app.models import Attempt, Drill, DrillStatus, LearningItem, LearningStatus
+from app.models import (
+    Attempt,
+    Drill,
+    DrillStatus,
+    LearningItem,
+    LearningStage,
+    LearningStatus,
+)
 from app.reports import build_weekly_report, default_week_start
 from app.schemas import (
     AttemptCreate,
@@ -56,6 +77,8 @@ from app.schemas import (
     LearningItemCreate,
     LearningItemRead,
     LearningItemUpdate,
+    QuickItemCreate,
+    SpeechCreate,
     TodayResponse,
     TranscriptRead,
     WeeklyReportRead,
@@ -89,7 +112,18 @@ def get_transcriber() -> Transcriber:
     return _transcriber_singleton()
 
 
+@lru_cache(maxsize=1)
+def _speech_singleton() -> SpeechSynthesizer:
+    return OpenAISpeechSynthesizer(get_settings())
+
+
+def get_speech() -> SpeechSynthesizer:
+    """FastAPI dependency providing the configured text-to-speech provider."""
+    return _speech_singleton()
+
+
 TranscriberDep = Annotated[Transcriber, Depends(get_transcriber)]
+SpeechDep = Annotated[SpeechSynthesizer, Depends(get_speech)]
 
 # Voice input limits. The browser caps recordings at two minutes; the server
 # independently enforces a hard byte ceiling and an accepted-format allowlist.
@@ -119,6 +153,28 @@ _TRANSCRIBE_EMPTY = (
 _TRANSCRIBE_NOT_PENDING = (
     "This drill can no longer be answered. Start a new one."
 )
+
+# Intake transcription has no drill, so its guidance mentions the item box
+# rather than an answer.
+_TRANSCRIBE_INPUT_TOO_LARGE = (
+    "That recording is too long. Try a shorter one or type the word or "
+    "phrase."
+)
+_TRANSCRIBE_INPUT_BAD_TYPE = (
+    "That audio format is not supported. Type the word or phrase instead."
+)
+_TRANSCRIBE_INPUT_EMPTY = (
+    "No speech was detected. Try again or type the word or phrase."
+)
+_TRANSCRIBE_INPUT_NOT_CONFIGURED = (
+    "Voice input is not configured. Type the word or phrase instead."
+)
+_TRANSCRIBE_INPUT_UNAVAILABLE = (
+    "Voice input is not available right now. Type it instead."
+)
+
+_QUICK_ITEM_EMPTY = "Say or type a word or phrase first."
+_SPEECH_EMPTY = "There is nothing to speak."
 
 Base.metadata.create_all(bind=engine)
 ensure_learning_item_stage(engine)
@@ -196,6 +252,30 @@ async def transcription_error_handler(
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": UNAVAILABLE_DETAIL},
+    )
+
+
+@app.exception_handler(SpeechConfigError)
+async def speech_config_error_handler(
+    request: Request,
+    exc: SpeechConfigError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": SPEECH_NOT_CONFIGURED_DETAIL},
+    )
+
+
+@app.exception_handler(SpeechError)
+async def speech_error_handler(
+    request: Request,
+    exc: SpeechError,
+) -> JSONResponse:
+    # The provider's reply is intentionally discarded; only this fixed
+    # English notice reaches the learner, whose UI then uses the browser voice.
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": SPEECH_UNAVAILABLE_DETAIL},
     )
 
 
@@ -407,6 +487,64 @@ def create_item(
         source_note=payload.source_note,
         status=LearningStatus.new,
         stage=payload.stage,
+        stage_successes=0,
+        next_review_at=utc_now(),
+    )
+
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+
+    return item_to_read(item)
+
+
+@app.post(
+    "/items/quick",
+    response_model=LearningItemRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def quick_add_item(
+    payload: QuickItemCreate,
+    db: DbDep,
+    llm: LlmDep,
+    settings: SettingsDep,
+) -> LearningItemRead:
+    """Prepare and create an item from free-form speech or text.
+
+    The learner supplies only a word or phrase, optionally with context. The
+    model extracts the item verbatim, classifies it and writes a short
+    definition; the row is created only after that succeeds, so a model
+    failure never stores a half-prepared item.
+    """
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_QUICK_ITEM_EMPTY,
+        )
+
+    try:
+        prepared = prepare_item(llm=llm, settings=settings, text=text)
+    except ItemNotEnglishError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.detail,
+        ) from exc
+    except ItemIntakeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.detail,
+        ) from exc
+
+    item = LearningItem(
+        item_type=prepared.item_type,
+        value=prepared.value,
+        definition_en=prepared.definition_en,
+        explanation_en=prepared.explanation_en,
+        source="quick_add",
+        source_note=prepared.context,
+        status=LearningStatus.new,
+        stage=LearningStage.guided,
         stage_successes=0,
         next_review_at=utc_now(),
     )
@@ -759,7 +897,10 @@ def _audio_content_type(request: Request) -> str:
     return raw.split(";", 1)[0].strip().lower()
 
 
-async def _read_audio_body(request: Request) -> bytes:
+async def _read_audio_body(
+    request: Request,
+    too_large_detail: str = _TRANSCRIBE_TOO_LARGE,
+) -> bytes:
     """Read the raw upload, refusing anything above the byte ceiling.
 
     The declared length is checked first so an oversized body is rejected
@@ -774,7 +915,7 @@ async def _read_audio_body(request: Request) -> bytes:
     ):
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=_TRANSCRIBE_TOO_LARGE,
+            detail=too_large_detail,
         )
 
     chunks: list[bytes] = []
@@ -784,7 +925,7 @@ async def _read_audio_body(request: Request) -> bytes:
         if total > TRANSCRIBE_MAX_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=_TRANSCRIBE_TOO_LARGE,
+                detail=too_large_detail,
             )
         chunks.append(chunk)
     return b"".join(chunks)
@@ -847,3 +988,85 @@ async def transcribe_drill(
         )
 
     return TranscriptRead(transcript=transcript)
+
+
+@app.post("/transcribe", response_model=TranscriptRead)
+async def transcribe_input(
+    request: Request,
+    transcriber: TranscriberDep,
+) -> TranscriptRead:
+    """Transcribe a short clip for item intake, without a drill.
+
+    Same raw-body contract as the drill endpoint, but nothing is associated
+    with a drill and nothing is persisted. The learner reviews the transcript
+    in the intake box before anything is added.
+    """
+    content_type = _audio_content_type(request)
+    if content_type not in _ALLOWED_AUDIO_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=_TRANSCRIBE_INPUT_BAD_TYPE,
+        )
+
+    audio = await _read_audio_body(
+        request,
+        too_large_detail=_TRANSCRIBE_INPUT_TOO_LARGE,
+    )
+    if not audio:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=_TRANSCRIBE_INPUT_BAD_TYPE,
+        )
+
+    try:
+        text = await run_in_threadpool(
+            transcriber.transcribe,
+            audio=audio,
+            filename=filename_for(content_type),
+            content_type=content_type,
+        )
+    except TranscriptionConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_TRANSCRIBE_INPUT_NOT_CONFIGURED,
+        ) from exc
+    except TranscriptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_TRANSCRIBE_INPUT_UNAVAILABLE,
+        ) from exc
+
+    transcript = text.strip()
+    if not transcript:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_TRANSCRIBE_INPUT_EMPTY,
+        )
+
+    return TranscriptRead(transcript=transcript)
+
+
+@app.post("/speak")
+def speak_text(
+    payload: SpeechCreate,
+    speech: SpeechDep,
+) -> Response:
+    """Speak a short English reply.
+
+    Returns encoded audio (MP3). When speech output is not configured this
+    reports 503 and the learner UI uses the browser's built-in voice instead.
+    The text is never stored or logged.
+    """
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_SPEECH_EMPTY,
+        )
+
+    audio = speech.synthesize(text=text)
+    return Response(
+        content=audio,
+        media_type=SPEECH_CONTENT_TYPE,
+        headers={"Cache-Control": "no-store"},
+    )

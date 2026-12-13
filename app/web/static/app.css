@@ -200,6 +200,60 @@ body {
   color: var(--failure);
 }
 
+.item-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.item-text {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.item-text::placeholder {
+  color: var(--muted);
+}
+
+.item-text:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.item-actions .primary {
+  flex: 1 1 160px;
+}
+
+.item-actions .secondary {
+  flex: 0 0 auto;
+}
+
 .outcome {
   margin: 0;
   font-size: 1.2rem;
