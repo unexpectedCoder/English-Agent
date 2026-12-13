@@ -13,6 +13,7 @@ const ui = {
   drillTarget: el("drill-target"),
   targetRow: el("target-row"),
   answer: el("answer"),
+  micButton: el("mic-button"),
   submitButton: el("submit-button"),
   feedbackScreen: el("feedback-screen"),
   outcome: el("outcome"),
@@ -32,6 +33,25 @@ const OUTCOME_LABELS = {
 
 let currentDrillId = null;
 
+// Voice input is a convenience layer over the textarea. It never submits on
+// its own: the transcript is placed in the answer box for review and editing.
+const MAX_RECORD_MS = 120000;
+const AUDIO_CANDIDATES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/ogg;codecs=opus",
+  "audio/mp4",
+];
+
+let activeRecorder = null;
+let activeStream = null;
+let activeDiscard = null;
+let recordTimer = null;
+let transcribing = false;
+// Bumped when a recording session is discarded so a late transcription
+// response cannot overwrite the state of a newer drill.
+let voiceGeneration = 0;
+
 function showScreen(name) {
   ui.startScreen.hidden = name !== "start";
   ui.drillScreen.hidden = name !== "drill";
@@ -50,6 +70,270 @@ function setStatus(message) {
 
 function setBusy(button, busy) {
   button.disabled = busy;
+}
+
+function setMicButton(label, disabled, recording) {
+  ui.micButton.textContent = label;
+  ui.micButton.disabled = disabled;
+  ui.micButton.classList.toggle("recording", recording);
+  ui.micButton.setAttribute("aria-pressed", recording ? "true" : "false");
+}
+
+function voiceSupported() {
+  return (
+    Boolean(window.isSecureContext) &&
+    typeof navigator.mediaDevices !== "undefined" &&
+    typeof navigator.mediaDevices.getUserMedia === "function" &&
+    typeof window.MediaRecorder !== "undefined"
+  );
+}
+
+function pickAudioMimeType() {
+  if (typeof window.MediaRecorder === "undefined") {
+    return "";
+  }
+  if (typeof window.MediaRecorder.isTypeSupported !== "function") {
+    return "audio/webm";
+  }
+  for (const type of AUDIO_CANDIDATES) {
+    if (window.MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return "";
+}
+
+function stopStream(stream) {
+  stream.getTracks().forEach((track) => track.stop());
+}
+
+function resetVoice() {
+  if (recordTimer) {
+    window.clearTimeout(recordTimer);
+    recordTimer = null;
+  }
+  if (activeDiscard) {
+    activeDiscard.value = true;
+  }
+  if (activeRecorder && activeRecorder.state !== "inactive") {
+    try {
+      activeRecorder.stop();
+    } catch (_error) {
+      // The recorder may already be stopping; nothing to clean up.
+    }
+  }
+  if (activeStream) {
+    stopStream(activeStream);
+  }
+  activeRecorder = null;
+  activeStream = null;
+  activeDiscard = null;
+  transcribing = false;
+  voiceGeneration += 1;
+  setMicButton("Record answer", false, false);
+}
+
+async function startRecording() {
+  setStatus("");
+
+  if (!navigator.onLine) {
+    setStatus(
+      "You appear to be offline. Reconnect to record, or type your answer.",
+    );
+    return;
+  }
+
+  if (!voiceSupported()) {
+    setStatus(
+      "Voice input is not available right now. Type your answer instead.",
+    );
+    return;
+  }
+
+  const mimeType = pickAudioMimeType();
+  if (!mimeType) {
+    setStatus(
+      "Voice input is not available right now. Type your answer instead.",
+    );
+    return;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    if (
+      error &&
+      (error.name === "NotAllowedError" || error.name === "SecurityError")
+    ) {
+      setStatus("Microphone access was denied. You can type your answer.");
+    } else {
+      setStatus(
+        "Voice input is not available right now. Type your answer instead.",
+      );
+    }
+    return;
+  }
+
+  let recorder;
+  try {
+    recorder = new window.MediaRecorder(stream, { mimeType });
+  } catch (_error) {
+    stopStream(stream);
+    setStatus(
+      "Voice input is not available right now. Type your answer instead.",
+    );
+    return;
+  }
+
+  const chunks = [];
+  const discarded = { value: false };
+  const drillId = currentDrillId;
+  voiceGeneration += 1;
+  const generation = voiceGeneration;
+
+  recorder.addEventListener("dataavailable", (event) => {
+    if (event.data && event.data.size > 0) {
+      chunks.push(event.data);
+    }
+  });
+  recorder.addEventListener("stop", () => {
+    stopStream(stream);
+    if (activeRecorder === recorder) {
+      activeRecorder = null;
+    }
+    if (activeStream === stream) {
+      activeStream = null;
+    }
+    if (discarded.value) {
+      return;
+    }
+    transcribeRecording(chunks, mimeType, drillId, generation);
+  });
+
+  activeRecorder = recorder;
+  activeStream = stream;
+  activeDiscard = discarded;
+
+  try {
+    recorder.start();
+  } catch (_error) {
+    resetVoice();
+    setStatus(
+      "Voice input is not available right now. Type your answer instead.",
+    );
+    return;
+  }
+
+  setMicButton("Stop", false, true);
+  recordTimer = window.setTimeout(stopRecording, MAX_RECORD_MS);
+}
+
+function stopRecording() {
+  if (recordTimer) {
+    window.clearTimeout(recordTimer);
+    recordTimer = null;
+  }
+  if (activeRecorder && activeRecorder.state !== "inactive") {
+    activeRecorder.stop();
+  }
+}
+
+async function transcribeRecording(chunks, mimeType, drillId, generation) {
+  if (generation !== voiceGeneration) {
+    return;
+  }
+
+  const type = mimeType || "audio/webm";
+  const blob = new Blob(chunks, { type });
+
+  if (!blob.size) {
+    setStatus("That recording was empty. Try again or type your answer.");
+    setMicButton("Record answer", false, false);
+    return;
+  }
+
+  transcribing = true;
+  setMicButton("Transcribing...", true, false);
+
+  try {
+    const response = await fetch(`/drills/${drillId}/transcribe`, {
+      method: "POST",
+      headers: { "Content-Type": type },
+      body: blob,
+    });
+
+    if (generation !== voiceGeneration) {
+      return;
+    }
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_error) {
+      data = null;
+    }
+
+    if (!response.ok) {
+      const detail =
+        data && typeof data.detail === "string" ? data.detail : "";
+      if (!navigator.onLine) {
+        setStatus(
+          "You appear to be offline. Reconnect and try again, or type your answer.",
+        );
+      } else if (response.status === 413) {
+        setStatus(
+          "That recording is too long. Try a shorter one or type your answer.",
+        );
+      } else {
+        setStatus(
+          detail ||
+            "Voice input is not available right now. Type your answer instead.",
+        );
+      }
+      return;
+    }
+
+    const transcript =
+      data && typeof data.transcript === "string"
+        ? data.transcript.trim()
+        : "";
+
+    if (!transcript) {
+      setStatus("No speech was detected. Try again or type your answer.");
+      return;
+    }
+
+    // Drop the transcript if the learner moved on to a different drill.
+    if (generation === voiceGeneration && drillId === currentDrillId) {
+      insertTranscript(transcript);
+    }
+  } catch (_error) {
+    if (generation !== voiceGeneration) {
+      return;
+    }
+    if (!navigator.onLine) {
+      setStatus(
+        "You appear to be offline. Reconnect and try again, or type your answer.",
+      );
+    } else {
+      setStatus(
+        "Voice input is not available right now. Type your answer instead.",
+      );
+    }
+  } finally {
+    if (generation === voiceGeneration) {
+      transcribing = false;
+      setMicButton("Record answer", false, false);
+    }
+  }
+}
+
+function insertTranscript(transcript) {
+  const existing = ui.answer.value.trim();
+  ui.answer.value = existing ? `${existing} ${transcript}` : transcript;
+  setStatus("");
+  ui.answer.focus();
 }
 
 async function api(path, options = {}) {
@@ -92,6 +376,7 @@ async function refreshDue() {
 
 async function startDrill() {
   setStatus("");
+  resetVoice();
   setBusy(ui.startButton, true);
   ui.startNote.hidden = true;
 
@@ -134,6 +419,7 @@ async function startDrill() {
 }
 
 async function submitAnswer() {
+  resetVoice();
   const text = ui.answer.value.trim();
   if (!text) {
     setStatus("Write an answer first.");
@@ -209,6 +495,16 @@ async function nextDrill() {
 
 ui.startButton.addEventListener("click", startDrill);
 ui.submitButton.addEventListener("click", submitAnswer);
+ui.micButton.addEventListener("click", () => {
+  if (transcribing) {
+    return;
+  }
+  if (activeRecorder && activeRecorder.state === "recording") {
+    stopRecording();
+  } else {
+    startRecording();
+  }
+});
 ui.nextButton.addEventListener("click", nextDrill);
 ui.answer.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {

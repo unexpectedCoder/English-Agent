@@ -45,11 +45,21 @@
           id="answer"
           class="answer"
           rows="5"
-          placeholder="Write your answer here."
+          placeholder="Write your answer here, or record it."
         ></textarea>
-        <button id="submit-button" class="primary" type="button">
-          Submit answer
-        </button>
+        <div class="answer-actions">
+          <button
+            id="mic-button"
+            class="secondary"
+            type="button"
+            aria-pressed="false"
+          >
+            Record answer
+          </button>
+          <button id="submit-button" class="primary" type="button">
+            Submit answer
+          </button>
+        </div>
       </section>
 
       <section id="feedback-screen" class="screen" hidden>

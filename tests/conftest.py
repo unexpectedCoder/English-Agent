@@ -15,8 +15,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.config import Settings, get_settings
 from app.database import Base, get_db
-from app.main import app, get_llm_client
+from app.main import app, get_llm_client, get_transcriber
 from tests.fake_llm import FakeLLMClient
+from tests.fake_transcriber import FakeTranscriber
 
 
 @pytest.fixture()
@@ -61,6 +62,9 @@ def settings() -> Settings:
         llm_temperature_value=None,
         drill_ttl_hours=48,
         drill_min_response_words=4,
+        transcribe_model="fake-transcribe-model",
+        transcribe_base_url="http://fake.local/v1",
+        transcribe_timeout_seconds=5.0,
     )
 
 
@@ -70,7 +74,12 @@ def fake_llm() -> FakeLLMClient:
 
 
 @pytest.fixture()
-def client(session_factory, settings, fake_llm):
+def fake_transcriber() -> FakeTranscriber:
+    return FakeTranscriber()
+
+
+@pytest.fixture()
+def client(session_factory, settings, fake_llm, fake_transcriber):
     def override_get_db():
         session = session_factory()
         try:
@@ -81,6 +90,7 @@ def client(session_factory, settings, fake_llm):
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_llm_client] = lambda: fake_llm
+    app.dependency_overrides[get_transcriber] = lambda: fake_transcriber
 
     with TestClient(app) as test_client:
         yield test_client

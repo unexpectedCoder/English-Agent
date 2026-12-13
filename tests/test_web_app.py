@@ -22,6 +22,25 @@ def test_app_page_is_served(client):
     assert not _CYRILLIC.search(body)
 
 
+def test_app_page_offers_voice_input_alongside_typing(client):
+    body = client.get("/app").text
+
+    assert 'id="mic-button"' in body
+    assert 'id="answer"' in body
+    assert "Record answer" in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_transcribes_without_auto_submitting(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "MediaRecorder" in body
+    assert "getUserMedia" in body
+    assert "/transcribe" in body
+    assert "insertTranscript" in body
+    assert not _CYRILLIC.search(body)
+
+
 def test_report_page_is_served(client):
     response = client.get("/app/report")
 

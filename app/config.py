@@ -31,6 +31,14 @@ class Settings:
     drill_ttl_hours: int
     drill_min_response_words: int
 
+    # Voice input is opt-in: when ``transcribe_model`` is empty the
+    # transcription endpoint reports that voice is not configured. The other
+    # two values fall back to the LLM provider so a single OpenAI-compatible
+    # endpoint can serve both text and audio by default.
+    transcribe_model: str = ""
+    transcribe_base_url: str = ""
+    transcribe_timeout_seconds: float | None = None
+
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
@@ -70,6 +78,14 @@ def _env_float(name: str, default: float) -> float:
     return float(os.getenv(name, str(default)))
 
 
+def _env_optional_float(name: str) -> float | None:
+    """Read a float that stays ``None`` when the variable is unset/blank."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    return float(raw)
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Return the process-wide settings, cached after the first call."""
@@ -91,5 +107,10 @@ def get_settings() -> Settings:
         drill_ttl_hours=max(1, _env_int("DRILL_TTL_HOURS", 48)),
         drill_min_response_words=max(
             1, _env_int("DRILL_MIN_RESPONSE_WORDS", 4)
+        ),
+        transcribe_model=os.getenv("TRANSCRIBE_MODEL", "").strip(),
+        transcribe_base_url=os.getenv("TRANSCRIBE_BASE_URL", "").strip(),
+        transcribe_timeout_seconds=_env_optional_float(
+            "TRANSCRIBE_TIMEOUT_SECONDS"
         ),
     )

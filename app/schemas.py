@@ -235,6 +235,16 @@ class DrillResultRead(BaseModel):
     item: LearningItemRead
 
 
+class TranscriptRead(BaseModel):
+    """English transcript returned for a recorded answer.
+
+    The client inserts this into the answer box; it is never auto-submitted
+    and never persisted by the transcription endpoint itself.
+    """
+
+    transcript: str
+
+
 class WeeklyPeriodRead(BaseModel):
     """Half-open UTC window covered by a weekly report."""
 

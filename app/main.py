@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, select
@@ -28,6 +29,15 @@ from app.drill_service import (
 )
 from app.llm.openai_compat import OpenAICompatibleClient
 from app.llm.protocol import LLMClient, LLMConfigError, LLMError
+from app.llm.transcription import (
+    NOT_CONFIGURED_DETAIL,
+    UNAVAILABLE_DETAIL,
+    OpenAITranscriber,
+    Transcriber,
+    TranscriptionConfigError,
+    TranscriptionError,
+    filename_for,
+)
 from app.migrations import ensure_learning_item_stage
 from app.models import Attempt, Drill, DrillStatus, LearningItem, LearningStatus
 from app.reports import build_weekly_report, default_week_start
@@ -47,6 +57,7 @@ from app.schemas import (
     LearningItemRead,
     LearningItemUpdate,
     TodayResponse,
+    TranscriptRead,
     WeeklyReportRead,
 )
 from app.services import update_item_after_attempt
@@ -66,6 +77,48 @@ def get_llm_client() -> LLMClient:
 
 
 LlmDep = Annotated[LLMClient, Depends(get_llm_client)]
+
+
+@lru_cache(maxsize=1)
+def _transcriber_singleton() -> Transcriber:
+    return OpenAITranscriber(get_settings())
+
+
+def get_transcriber() -> Transcriber:
+    """FastAPI dependency providing the configured speech-to-text provider."""
+    return _transcriber_singleton()
+
+
+TranscriberDep = Annotated[Transcriber, Depends(get_transcriber)]
+
+# Voice input limits. The browser caps recordings at two minutes; the server
+# independently enforces a hard byte ceiling and an accepted-format allowlist.
+TRANSCRIBE_MAX_BYTES = 5 * 1024 * 1024
+_ALLOWED_AUDIO_TYPES = frozenset(
+    {
+        "audio/webm",
+        "audio/ogg",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/x-m4a",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/mp3",
+    }
+)
+_TRANSCRIBE_TOO_LARGE = (
+    "That recording is too long. Try a shorter one or type your answer."
+)
+_TRANSCRIBE_BAD_TYPE = (
+    "That audio format is not supported. Type your answer instead."
+)
+_TRANSCRIBE_EMPTY = (
+    "No speech was detected. Try again or type your answer."
+)
+_TRANSCRIBE_NOT_PENDING = (
+    "This drill can no longer be answered. Start a new one."
+)
 
 Base.metadata.create_all(bind=engine)
 ensure_learning_item_stage(engine)
@@ -119,6 +172,30 @@ async def llm_error_handler(
             "detail": "The language model output could not be used. "
             "The failure was recorded for debugging; try again."
         },
+    )
+
+
+@app.exception_handler(TranscriptionConfigError)
+async def transcription_config_error_handler(
+    request: Request,
+    exc: TranscriptionConfigError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": NOT_CONFIGURED_DETAIL},
+    )
+
+
+@app.exception_handler(TranscriptionError)
+async def transcription_error_handler(
+    request: Request,
+    exc: TranscriptionError,
+) -> JSONResponse:
+    # The provider's reply is intentionally discarded; only this fixed
+    # English notice reaches the learner.
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": UNAVAILABLE_DETAIL},
     )
 
 
@@ -674,3 +751,99 @@ def cancel_drill_endpoint(
 
     drill = cancel_drill(db=db, drill=drill)
     return drill_to_read(drill)
+
+
+def _audio_content_type(request: Request) -> str:
+    """Return the media type without parameters (e.g. ``codecs=opus``)."""
+    raw = request.headers.get("content-type", "")
+    return raw.split(";", 1)[0].strip().lower()
+
+
+async def _read_audio_body(request: Request) -> bytes:
+    """Read the raw upload, refusing anything above the byte ceiling.
+
+    The declared length is checked first so an oversized body is rejected
+    before it is buffered; the streaming check covers a missing or lying
+    header. Audio is held in memory only and never written to disk.
+    """
+    declared = request.headers.get("content-length")
+    if (
+        declared is not None
+        and declared.isdigit()
+        and int(declared) > TRANSCRIBE_MAX_BYTES
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=_TRANSCRIBE_TOO_LARGE,
+        )
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > TRANSCRIBE_MAX_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=_TRANSCRIBE_TOO_LARGE,
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@app.post("/drills/{drill_id}/transcribe", response_model=TranscriptRead)
+async def transcribe_drill(
+    drill_id: int,
+    request: Request,
+    db: DbDep,
+    transcriber: TranscriberDep,
+) -> TranscriptRead:
+    """Transcribe a recorded answer without evaluating or storing it.
+
+    The raw audio is the request body (see ``Content-Type``). The returned
+    text is filled into the learner's answer box; submitting it is a separate
+    call to ``POST /drills/{id}/response``. Nothing about the audio or the
+    transcript is persisted here.
+    """
+    drill = db.get(Drill, drill_id)
+    if not drill:
+        raise HTTPException(status_code=404, detail="Drill not found.")
+
+    if effective_status(drill) in {
+        DrillStatus.expired,
+        DrillStatus.failed,
+        DrillStatus.cancelled,
+        DrillStatus.evaluated,
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_TRANSCRIBE_NOT_PENDING,
+        )
+
+    content_type = _audio_content_type(request)
+    if content_type not in _ALLOWED_AUDIO_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=_TRANSCRIBE_BAD_TYPE,
+        )
+
+    audio = await _read_audio_body(request)
+    if not audio:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=_TRANSCRIBE_BAD_TYPE,
+        )
+
+    text = await run_in_threadpool(
+        transcriber.transcribe,
+        audio=audio,
+        filename=filename_for(content_type),
+        content_type=content_type,
+    )
+    transcript = text.strip()
+    if not transcript:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_TRANSCRIBE_EMPTY,
+        )
+
+    return TranscriptRead(transcript=transcript)

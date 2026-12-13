@@ -15,6 +15,9 @@ LLM_ENV_VARS = (
     "LLM_TEMPERATURE",
     "DRILL_TTL_HOURS",
     "DRILL_MIN_RESPONSE_WORDS",
+    "TRANSCRIBE_MODEL",
+    "TRANSCRIBE_BASE_URL",
+    "TRANSCRIBE_TIMEOUT_SECONDS",
 )
 
 
@@ -70,3 +73,29 @@ def test_invalid_json_mode_fails_fast(monkeypatch):
 
     with pytest.raises(ValueError):
         get_settings()
+
+
+def test_voice_input_is_disabled_by_default():
+    settings = get_settings()
+
+    assert settings.transcribe_model == ""
+    assert settings.transcribe_base_url == ""
+    assert settings.transcribe_timeout_seconds is None
+
+
+def test_transcribe_settings_are_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("TRANSCRIBE_MODEL", "whisper-1")
+    monkeypatch.setenv("TRANSCRIBE_BASE_URL", "http://local/v1")
+    monkeypatch.setenv("TRANSCRIBE_TIMEOUT_SECONDS", "12.5")
+
+    settings = get_settings()
+
+    assert settings.transcribe_model == "whisper-1"
+    assert settings.transcribe_base_url == "http://local/v1"
+    assert settings.transcribe_timeout_seconds == pytest.approx(12.5)
+
+
+def test_blank_transcribe_timeout_stays_none(monkeypatch):
+    monkeypatch.setenv("TRANSCRIBE_TIMEOUT_SECONDS", "  ")
+
+    assert get_settings().transcribe_timeout_seconds is None

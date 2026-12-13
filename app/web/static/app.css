@@ -163,6 +163,43 @@ body {
   transform: translateY(1px);
 }
 
+.answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.answer-actions .primary {
+  flex: 1 1 180px;
+}
+
+.secondary {
+  flex: 0 0 auto;
+  min-height: 52px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.secondary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.secondary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.secondary.recording {
+  border-color: var(--failure);
+  color: var(--failure);
+}
+
 .outcome {
   margin: 0;
   font-size: 1.2rem;
