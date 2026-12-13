@@ -1,13 +1,16 @@
 """Database engine, session factory, and declarative base for the app.
 
-Uses a SQLite file at ``/data/english-agent.db`` (the bind-mounted data
-directory in production).
+The database URL defaults to the SQLite file at ``/data/english-agent.db``
+(the bind-mounted data directory in production) and can be overridden with
+the ``DATABASE_URL`` environment variable, which tests rely on.
 """
+
+import os
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-DATABASE_URL = "sqlite:////data/english-agent.db"
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:////data/english-agent.db")
 
 engine = create_engine(
     DATABASE_URL,

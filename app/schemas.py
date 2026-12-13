@@ -5,10 +5,17 @@ turning the JSON-backed ``examples``/``tags`` columns into real lists.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import AttemptOutcome, LearningItemType, LearningStatus
+from app.models import (
+    AttemptOutcome,
+    DrillStatus,
+    LearningItemType,
+    LearningStatus,
+    TargetUsageMode,
+)
 
 
 class LearningItemCreate(BaseModel):
@@ -125,3 +132,99 @@ class TodayResponse(BaseModel):
     generated_at: datetime
     total_due: int
     items: list[LearningItemRead]
+
+
+class DrillCreate(BaseModel):
+    """Payload for requesting a drill."""
+
+    item_id: int | None = None
+    exercise_type: Literal["answer_with_target"] = "answer_with_target"
+    target_usage_mode: TargetUsageMode = TargetUsageMode.prompted
+    reuse_existing: bool = True
+
+
+class DrillTargetRead(BaseModel):
+    """Compact target-item summary embedded in a drill."""
+
+    id: int
+    item_type: LearningItemType
+    value: str
+    definition_en: str | None
+
+
+class DrillTargetUsageRead(BaseModel):
+    """How the target was used, including the mode the server enforced."""
+
+    used: bool
+    correct: bool
+    appropriate: bool
+    mode: TargetUsageMode
+
+
+class DrillGrammarErrorRead(BaseModel):
+    original: str
+    correction: str
+    explanation_en: str
+    priority: str
+
+
+class DrillVocabularyFeedbackRead(BaseModel):
+    original: str
+    suggestion: str
+    priority: str
+
+
+class DrillEvaluationRead(BaseModel):
+    """Learner-facing result of evaluating one response."""
+
+    overall_outcome: AttemptOutcome
+    target_usage: DrillTargetUsageRead
+    grammar_errors: list[DrillGrammarErrorRead]
+    vocabulary_feedback: list[DrillVocabularyFeedbackRead]
+    feedback_to_user: str
+    not_assessable_reason: str | None
+
+
+class DrillRead(BaseModel):
+    """A drill as shown before or after the learner responds.
+
+    While the drill is unanswered no evaluation is included and no model
+    answer is ever stored or returned.
+    """
+
+    id: int
+    status: DrillStatus
+    exercise_type: str
+
+    prompt_en: str | None
+    instructions_en: str | None
+
+    target_item_id: int
+    target_item: DrillTargetRead
+    target_usage_mode: TargetUsageMode
+
+    response_text: str | None
+    evaluation: DrillEvaluationRead | None
+    attempt_id: int | None
+
+    error_note: str | None
+
+    created_at: datetime
+    answered_at: datetime | None
+    evaluated_at: datetime | None
+    expires_at: datetime | None
+
+
+class DrillResponseCreate(BaseModel):
+    """Payload for submitting a learner's text answer."""
+
+    response_text: str = Field(min_length=1, max_length=4000)
+
+
+class DrillResultRead(BaseModel):
+    """Evaluation outcome plus the resulting attempt and item state."""
+
+    drill: DrillRead
+    evaluation: DrillEvaluationRead
+    attempt: AttemptRead
+    item: LearningItemRead

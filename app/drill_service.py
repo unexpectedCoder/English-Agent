@@ -1,0 +1,552 @@
+"""Drill use cases: selection, generation, evaluation and lifecycle.
+
+No FastAPI imports here. The service raises small domain errors carrying an
+HTTP status, which the endpoints translate. The review scheduler is reused
+unchanged, so drills feed the same Attempt history as manual practice.
+"""
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.llm.prompts import (
+    EVALUATION_TEMPERATURE,
+    GENERATION_TEMPERATURE,
+    PROMPT_VERSION_EVALUATION,
+    PROMPT_VERSION_GENERATION,
+    build_evaluation_prompt,
+    build_generation_prompt,
+)
+from app.llm.protocol import LLMClient, LLMConfigError, LLMError
+from app.llm.runner import call_llm_json
+from app.llm.schemas import (
+    EvaluationPayload,
+    GeneratedDrillPayload,
+    limit_corrections,
+)
+from app.models import (
+    Attempt,
+    Drill,
+    DrillStatus,
+    LearningItem,
+    LearningItemType,
+    LearningStatus,
+    TargetUsageMode,
+)
+from app.services import resolve_outcome, update_item_after_attempt
+
+EXERCISE_ANSWER_WITH_TARGET = "answer_with_target"
+
+# Text production drills make no sense for these item types yet.
+SUPPORTED_TARGET_TYPES = (
+    LearningItemType.word,
+    LearningItemType.expression,
+    LearningItemType.collocation,
+    LearningItemType.idiom,
+    LearningItemType.phrasal_verb,
+    LearningItemType.grammar,
+    LearningItemType.personal_error,
+)
+
+_MAX_STORED_TEXT = 4000
+_MAX_ERROR_NOTE = 1000
+_MAX_REUSED_PROMPTS = 3
+
+
+class DrillError(Exception):
+    """Base class for drill use-case failures with an HTTP status."""
+
+    status_code = 400
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+class DrillNotFoundError(DrillError):
+    status_code = 404
+
+
+class UnsupportedTargetError(DrillError):
+    status_code = 422
+
+
+class DrillStateError(DrillError):
+    status_code = 409
+
+
+class ResponseTooShortError(DrillError):
+    status_code = 422
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """A drill plus whether an existing one was reused."""
+
+    drill: Drill
+    reused: bool
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Attach UTC to datetimes read back from SQLite (which drops tzinfo)."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def effective_status(drill: Drill) -> DrillStatus:
+    """Return the status the learner should see.
+
+    Expiry is computed on read so no background job is required; write paths
+    persist the transition.
+    """
+    if (
+        drill.status == DrillStatus.generated
+        and drill.expires_at is not None
+        and _as_utc(drill.expires_at) <= utc_now()
+    ):
+        return DrillStatus.expired
+    return drill.status
+
+
+def select_target_item(db: Session, item_id: int | None) -> LearningItem:
+    """Resolve an explicit item or take the next due one from the queue."""
+    if item_id is not None:
+        item = db.get(LearningItem, item_id)
+        if item is None or item.status == LearningStatus.archived:
+            raise DrillNotFoundError("Learning item not found.")
+        if item.item_type not in SUPPORTED_TARGET_TYPES:
+            raise UnsupportedTargetError(
+                f"Text drills are not supported for item type "
+                f"'{item.item_type.value}' yet."
+            )
+        return item
+
+    now = utc_now()
+    statement = (
+        select(LearningItem)
+        .where(
+            LearningItem.status != LearningStatus.archived,
+            LearningItem.next_review_at <= now,
+            LearningItem.item_type.in_(SUPPORTED_TARGET_TYPES),
+        )
+        .order_by(
+            LearningItem.next_review_at.asc(),
+            LearningItem.strength.asc(),
+            LearningItem.created_at.asc(),
+        )
+        .limit(1)
+    )
+    item = db.scalars(statement).first()
+    if item is None:
+        raise DrillNotFoundError("No items are due for review.")
+    return item
+
+
+def generate_drill(
+    *,
+    db: Session,
+    llm: LLMClient,
+    settings: Settings,
+    item_id: int | None = None,
+    exercise_type: str = EXERCISE_ANSWER_WITH_TARGET,
+    target_usage_mode: TargetUsageMode = TargetUsageMode.prompted,
+    reuse_existing: bool = True,
+) -> GenerationResult:
+    """Select an item and generate (or reuse) one drill for it."""
+    if exercise_type != EXERCISE_ANSWER_WITH_TARGET:
+        raise UnsupportedTargetError(
+            "Only the 'answer_with_target' exercise type is available."
+        )
+    if target_usage_mode != TargetUsageMode.prompted:
+        raise UnsupportedTargetError("Spontaneous drills are not generated yet.")
+
+    item = select_target_item(db, item_id)
+
+    if reuse_existing:
+        existing = _find_reusable_drill(
+            db,
+            item=item,
+            exercise_type=exercise_type,
+            target_usage_mode=target_usage_mode,
+        )
+        if existing is not None:
+            return GenerationResult(drill=existing, reused=True)
+
+    recent_prompts = _recent_prompts(db, item.id)
+    system, user = build_generation_prompt(
+        item=item,
+        exercise_type=exercise_type,
+        target_usage_mode=target_usage_mode.value,
+        recent_prompts=recent_prompts,
+    )
+
+    try:
+        result = call_llm_json(
+            client=llm,
+            schema=GeneratedDrillPayload,
+            system=system,
+            user=user,
+            max_attempts=settings.llm_max_attempts,
+            backoff_seconds=settings.llm_retry_backoff_seconds,
+            temperature=GENERATION_TEMPERATURE,
+            prompt_version=PROMPT_VERSION_GENERATION,
+            semantic_check=lambda payload: check_generated_drill(payload, item),
+        )
+    except LLMConfigError:
+        raise
+    except LLMError as exc:
+        _persist_failed_generation(
+            db,
+            item=item,
+            exercise_type=exercise_type,
+            target_usage_mode=target_usage_mode,
+            settings=settings,
+            exc=exc,
+        )
+        raise
+
+    payload: GeneratedDrillPayload = result.payload
+    now = utc_now()
+
+    drill = Drill(
+        status=DrillStatus.generated,
+        exercise_type=payload.exercise_type,
+        prompt_en=payload.prompt_en,
+        instructions_en=payload.instructions_en,
+        target_item_id=item.id,
+        target_usage_mode=target_usage_mode,
+        llm_context_json=json.dumps(
+            {
+                "provider": "openai_compatible",
+                "stage": "generation",
+                **result.metadata(prompt_version=PROMPT_VERSION_GENERATION),
+                "generator_temperature": GENERATION_TEMPERATURE,
+                "recent_prompts": recent_prompts,
+                "recorded_at": now.isoformat(),
+            }
+        ),
+        llm_raw_output=_truncate(result.raw_output),
+        expires_at=now + timedelta(hours=settings.drill_ttl_hours),
+    )
+
+    db.add(drill)
+    db.commit()
+    db.refresh(drill)
+    return GenerationResult(drill=drill, reused=False)
+
+
+def submit_response(
+    *,
+    db: Session,
+    llm: LLMClient,
+    settings: Settings,
+    drill: Drill,
+    response_text: str,
+) -> Drill:
+    """Record a learner answer, evaluate it, and schedule the next review.
+
+    Submission is allowed from ``generated`` and from ``answered`` without an
+    evaluation, which makes a failed evaluation retryable without losing the
+    learner's text.
+    """
+    status = effective_status(drill)
+    if status == DrillStatus.expired:
+        drill.status = DrillStatus.expired
+        db.commit()
+        raise DrillStateError("This drill has expired. Request a new drill.")
+    if status == DrillStatus.failed:
+        raise DrillStateError(
+            "This drill was not generated successfully. Request a new drill."
+        )
+    if status == DrillStatus.cancelled:
+        raise DrillStateError("This drill was cancelled.")
+    if status == DrillStatus.evaluated:
+        raise DrillStateError("This drill has already been evaluated.")
+
+    text = response_text.strip()
+    word_count = len(
+        [
+            token
+            for token in re.split(r"\s+", text)
+            if re.search(r"[A-Za-z0-9]", token)
+        ]
+    )
+    if word_count < settings.drill_min_response_words:
+        raise ResponseTooShortError(
+            "The response is too short to assess. Please answer in at least "
+            "two sentences."
+        )
+
+    drill.response_text = text
+    drill.status = DrillStatus.answered
+    drill.answered_at = utc_now()
+    drill.error_note = None
+    db.commit()
+
+    item = drill.item
+    system, user = build_evaluation_prompt(
+        item=item,
+        drill=drill,
+        response_text=text,
+    )
+
+    try:
+        result = call_llm_json(
+            client=llm,
+            schema=EvaluationPayload,
+            system=system,
+            user=user,
+            max_attempts=settings.llm_max_attempts,
+            backoff_seconds=settings.llm_retry_backoff_seconds,
+            temperature=EVALUATION_TEMPERATURE,
+            prompt_version=PROMPT_VERSION_EVALUATION,
+        )
+    except LLMConfigError:
+        raise
+    except LLMError as exc:
+        drill.error_note = _truncate(f"Evaluation failed: {exc}", _MAX_ERROR_NOTE)
+        drill.evaluation_raw_output = _truncate(
+            getattr(exc, "raw_output", None)
+        )
+        _merge_context(
+            drill,
+            {
+                "evaluation_error": {
+                    "stage": "evaluation",
+                    "error_type": type(exc).__name__,
+                    "attempts": getattr(exc, "attempts", None),
+                    "problems": getattr(exc, "problems", []),
+                    "recorded_at": utc_now().isoformat(),
+                }
+            },
+        )
+        db.commit()
+        raise
+
+    evaluation = limit_corrections(
+        result.payload,
+        max_total=2,
+    )
+
+    outcome = resolve_outcome(
+        mode=drill.target_usage_mode,
+        used_target=evaluation.target_usage.used,
+        correct=evaluation.target_usage.correct,
+        appropriate=evaluation.target_usage.appropriate,
+        llm_outcome=evaluation.overall_outcome,
+    )
+    error_note = _top_grammar_error(evaluation)
+
+    attempt = Attempt(
+        item_id=item.id,
+        exercise_type=drill.exercise_type,
+        response_text=text,
+        outcome=outcome,
+        used_target=evaluation.target_usage.used,
+        correct=evaluation.target_usage.correct,
+        appropriate=evaluation.target_usage.appropriate,
+        feedback_en=evaluation.feedback_to_user,
+        error_note=error_note,
+    )
+    update_item_after_attempt(
+        item=item,
+        outcome=outcome,
+        used_target=attempt.used_target,
+        correct=attempt.correct,
+        appropriate=attempt.appropriate,
+        error_note=error_note,
+    )
+
+    db.add(attempt)
+    db.flush()
+
+    drill.evaluation_json = json.dumps(evaluation.model_dump(mode="json"))
+    drill.evaluation_raw_output = _truncate(result.raw_output)
+    drill.attempt_id = attempt.id
+    drill.status = DrillStatus.evaluated
+    drill.evaluated_at = utc_now()
+    _merge_context(
+        drill,
+        {
+            "evaluation": result.metadata(
+                prompt_version=PROMPT_VERSION_EVALUATION
+            )
+        },
+    )
+
+    db.commit()
+    db.refresh(drill)
+    return drill
+
+
+def cancel_drill(*, db: Session, drill: Drill) -> Drill:
+    """Cancel an unanswered drill."""
+    status = effective_status(drill)
+    if status == DrillStatus.expired:
+        drill.status = DrillStatus.expired
+        db.commit()
+        raise DrillStateError("This drill has expired. Request a new drill.")
+    if status != DrillStatus.generated:
+        raise DrillStateError(
+            f"A drill with status '{status.value}' cannot be cancelled."
+        )
+
+    drill.status = DrillStatus.cancelled
+    db.commit()
+    db.refresh(drill)
+    return drill
+
+
+def _find_reusable_drill(
+    db: Session,
+    *,
+    item: LearningItem,
+    exercise_type: str,
+    target_usage_mode: TargetUsageMode,
+) -> Drill | None:
+    statement = (
+        select(Drill)
+        .where(
+            Drill.target_item_id == item.id,
+            Drill.status == DrillStatus.generated,
+            Drill.exercise_type == exercise_type,
+            Drill.target_usage_mode == target_usage_mode,
+            Drill.expires_at > utc_now(),
+        )
+        .order_by(Drill.created_at.desc())
+        .limit(1)
+    )
+    return db.scalars(statement).first()
+
+
+def _recent_prompts(db: Session, item_id: int) -> list[str]:
+    statement = (
+        select(Drill.prompt_en)
+        .where(
+            Drill.target_item_id == item_id,
+            Drill.prompt_en.is_not(None),
+        )
+        .order_by(Drill.created_at.desc())
+        .limit(_MAX_REUSED_PROMPTS)
+    )
+    prompts = [prompt for prompt in db.scalars(statement).all() if prompt]
+    return list(reversed(prompts))
+
+
+_CHECKED_MARKERS = (
+    "for example",
+    "e.g.",
+    "for instance",
+    "something like",
+    "you can say",
+    "you could say",
+    "try saying",
+)
+
+
+def check_generated_drill(
+    payload: GeneratedDrillPayload,
+    item: LearningItem,
+) -> list[str]:
+    """Semantic checks that need the target item, not just the schema."""
+    instructions = payload.instructions_en.lower()
+    candidates = [item.value]
+    if item.pattern:
+        candidates.append(item.pattern)
+
+    problems: list[str] = []
+
+    if not any(
+        candidate.strip() and candidate.strip().lower() in instructions
+        for candidate in candidates
+    ):
+        problems.append(
+            (
+                "instructions_en must explicitly quote the target item "
+                f"('{item.value}') so the learner knows what to use."
+            )
+        )
+
+    marker = next(
+        (marker for marker in _CHECKED_MARKERS if marker in instructions),
+        None,
+    )
+    if marker is not None:
+        problems.append(
+            (
+                "instructions_en must not contain a sample answer or an "
+                f"example hint ('{marker}'). Tell the learner what to use, "
+                "but do not show them how to say it."
+            )
+        )
+
+    return problems
+
+
+def _persist_failed_generation(
+    db: Session,
+    *,
+    item: LearningItem,
+    exercise_type: str,
+    target_usage_mode: TargetUsageMode,
+    settings: Settings,
+    exc: LLMError,
+) -> None:
+    context = {
+        "provider": "openai_compatible",
+        "stage": "generation",
+        "model": settings.llm_model,
+        "prompt_version": PROMPT_VERSION_GENERATION,
+        "error_type": type(exc).__name__,
+        "attempts": getattr(exc, "attempts", None),
+        "problems": getattr(exc, "problems", []),
+        "recorded_at": utc_now().isoformat(),
+    }
+    drill = Drill(
+        status=DrillStatus.failed,
+        exercise_type=exercise_type,
+        prompt_en=None,
+        instructions_en=None,
+        target_item_id=item.id,
+        target_usage_mode=target_usage_mode,
+        llm_context_json=json.dumps(context),
+        llm_raw_output=_truncate(getattr(exc, "raw_output", None)),
+        error_note=_truncate(str(exc), _MAX_ERROR_NOTE),
+        expires_at=None,
+    )
+    db.add(drill)
+    db.commit()
+    db.refresh(drill)
+
+
+def _top_grammar_error(evaluation: EvaluationPayload) -> str | None:
+    if not evaluation.grammar_errors:
+        return None
+    rank = {"high": 0, "medium": 1, "low": 2}
+    best = min(evaluation.grammar_errors, key=lambda error: rank[error.priority])
+    return f"{best.original} → {best.correction}"
+
+
+def _merge_context(drill: Drill, extra: dict) -> None:
+    try:
+        data = json.loads(drill.llm_context_json or "{}")
+    except json.JSONDecodeError:
+        data = {}
+    data.update(extra)
+    drill.llm_context_json = json.dumps(data)
+
+
+def _truncate(value: str | None, limit: int = _MAX_STORED_TEXT) -> str | None:
+    if value is None:
+        return None
+    return value[:limit]

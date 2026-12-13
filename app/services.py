@@ -6,7 +6,12 @@ and replaced independently of the API layer.
 
 from datetime import UTC, datetime, timedelta
 
-from app.models import AttemptOutcome, LearningItem, LearningStatus
+from app.models import (
+    AttemptOutcome,
+    LearningItem,
+    LearningStatus,
+    TargetUsageMode,
+)
 
 
 def utc_now() -> datetime:
@@ -92,3 +97,32 @@ def update_item_after_attempt(
         correct=correct,
         appropriate=appropriate,
     )
+
+
+def resolve_outcome(
+    *,
+    mode: TargetUsageMode,
+    used_target: bool,
+    correct: bool | None,
+    appropriate: bool | None,
+    llm_outcome: AttemptOutcome,
+) -> AttemptOutcome:
+    """Derive the scheduling outcome from target usage, not the model's claim.
+
+    Keeping this deterministic in code preserves the distinction between
+    prompted drills (ignoring a direct instruction counts as a failure) and
+    spontaneous drills (not using the target simply makes the response
+    unsuitable for assessment, without penalising the item).
+    """
+    if llm_outcome == AttemptOutcome.not_assessable:
+        return AttemptOutcome.not_assessable
+
+    if not used_target:
+        if mode == TargetUsageMode.spontaneous:
+            return AttemptOutcome.not_assessable
+        return AttemptOutcome.failure
+
+    if correct is True and appropriate is True:
+        return AttemptOutcome.success
+
+    return AttemptOutcome.partial_success

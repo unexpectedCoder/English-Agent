@@ -50,6 +50,24 @@ class AttemptOutcome(str, enum.Enum):
     not_assessable = "not_assessable"
 
 
+class DrillStatus(str, enum.Enum):
+    """Lifecycle state of a generated exercise."""
+
+    generated = "generated"
+    answered = "answered"
+    evaluated = "evaluated"
+    expired = "expired"
+    cancelled = "cancelled"
+    failed = "failed"
+
+
+class TargetUsageMode(str, enum.Enum):
+    """Whether the drill explicitly asks for the target or only invites it."""
+
+    prompted = "prompted"
+    spontaneous = "spontaneous"
+
+
 class LearningItem(Base):
     """A single word, phrase, or grammar point the user is learning.
 
@@ -144,6 +162,10 @@ class LearningItem(Base):
         back_populates="item",
         cascade="all, delete-orphan",
     )
+    drills: Mapped[list["Drill"]] = relationship(
+        back_populates="item",
+        cascade="all, delete-orphan",
+    )
 
 
 class Attempt(Base):
@@ -191,3 +213,87 @@ class Attempt(Base):
     )
 
     item: Mapped[LearningItem] = relationship(back_populates="attempts")
+
+
+class Drill(Base):
+    """One LLM-generated exercise targeting a single learning item.
+
+    A drill moves through ``generated`` -> ``answered`` -> ``evaluated``.
+    Unanswered drills expire lazily. Generation failures are kept as
+    ``failed`` rows (with null prompts) so broken model output remains
+    debuggable. JSON-backed diagnostics live in text columns, matching the
+    existing ``examples_json``/``tags_json`` convention.
+    """
+
+    __tablename__ = "drills"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+
+    status: Mapped[DrillStatus] = mapped_column(
+        Enum(DrillStatus),
+        nullable=False,
+        default=DrillStatus.generated,
+        index=True,
+    )
+
+    exercise_type: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        default="answer_with_target",
+    )
+
+    # Nullable only for failed generation rows, where the model never
+    # produced a usable prompt.
+    prompt_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    instructions_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    target_item_id: Mapped[int] = mapped_column(
+        ForeignKey("learning_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    target_usage_mode: Mapped[TargetUsageMode] = mapped_column(
+        Enum(TargetUsageMode),
+        nullable=False,
+        default=TargetUsageMode.prompted,
+    )
+
+    llm_context_json: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="{}",
+    )
+    llm_raw_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evaluation_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evaluation_raw_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    error_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    attempt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("attempts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    evaluated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
+    item: Mapped[LearningItem] = relationship(back_populates="drills")

@@ -1,0 +1,192 @@
+"""Drill generation endpoint behaviour."""
+
+from datetime import timedelta
+
+from sqlalchemy import select
+
+from app.models import Drill, DrillStatus, utc_now
+from tests.factories import (
+    TARGET,
+    create_item,
+    drill_json,
+    generate_drill,
+)
+
+
+def test_generates_a_drill_for_the_next_due_item(client, fake_llm):
+    item = create_item(client)
+    fake_llm.push(drill_json())
+
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "generated"
+    assert body["exercise_type"] == "answer_with_target"
+    assert body["target_item_id"] == item["id"]
+    assert body["target_item"]["value"] == TARGET
+    assert body["target_usage_mode"] == "prompted"
+    assert body["evaluation"] is None
+    assert body["response_text"] is None
+    assert body["expires_at"] is not None
+    assert len(fake_llm.calls) == 1
+
+
+def test_existing_drill_is_reused_by_default(client, fake_llm):
+    create_item(client)
+    first = generate_drill(client, fake_llm)
+
+    second = client.post("/drills", json={})
+
+    assert second.status_code == 200
+    assert second.json()["id"] == first["id"]
+    assert len(fake_llm.calls) == 1
+
+
+def test_reuse_can_be_disabled(client, fake_llm):
+    create_item(client)
+    first = generate_drill(client, fake_llm)
+    fake_llm.push(drill_json())
+
+    second = client.post("/drills", json={"reuse_existing": False})
+
+    assert second.status_code == 201
+    assert second.json()["id"] != first["id"]
+    assert len(fake_llm.calls) == 2
+
+
+def test_explicit_item_overrides_the_queue(client, fake_llm):
+    create_item(client, value="first item")
+    chosen = create_item(client, value="second item")
+    fake_llm.push(
+        drill_json(
+            instructions_en=(
+                "Answer in two sentences. Use 'second item' naturally."
+            )
+        )
+    )
+
+    response = client.post("/drills", json={"item_id": chosen["id"]})
+
+    assert response.status_code == 201
+    assert response.json()["target_item_id"] == chosen["id"]
+
+
+def test_no_due_items_returns_404(client, fake_llm):
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 404
+    assert "due" in response.json()["detail"].lower()
+    assert fake_llm.calls == []
+
+
+def test_missing_item_returns_404(client, fake_llm):
+    response = client.post("/drills", json={"item_id": 999})
+
+    assert response.status_code == 404
+    assert fake_llm.calls == []
+
+
+def test_archived_item_cannot_be_targeted(client, fake_llm):
+    item = create_item(client)
+    client.patch(f"/items/{item['id']}", json={"status": "archived"})
+
+    response = client.post("/drills", json={"item_id": item["id"]})
+
+    assert response.status_code == 404
+    assert fake_llm.calls == []
+
+
+def test_unsupported_item_type_is_rejected(client, fake_llm):
+    item = create_item(
+        client,
+        item_type="pronunciation",
+        value="th sound",
+        definition_en=None,
+    )
+
+    response = client.post("/drills", json={"item_id": item["id"]})
+
+    assert response.status_code == 422
+    assert fake_llm.calls == []
+
+
+def test_invalid_json_is_repaired_before_the_drill_is_created(client, fake_llm):
+    create_item(client)
+    fake_llm.push("this is not json")
+    fake_llm.push(drill_json())
+
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201
+    assert len(fake_llm.calls) == 2
+
+
+def test_instructions_without_the_target_trigger_a_repair(client, fake_llm):
+    create_item(client)
+    fake_llm.push(drill_json(instructions_en="Answer in two short sentences."))
+    fake_llm.push(drill_json())
+
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201
+    assert len(fake_llm.calls) == 2
+
+
+def test_sample_sentence_in_instructions_triggers_a_repair(client, fake_llm):
+    create_item(client)
+    fake_llm.push(
+        drill_json(
+            instructions_en=(
+                "Use 'to a certain extent' naturally. For example, you can "
+                "say 'To a certain extent, I agree'."
+            )
+        )
+    )
+    fake_llm.push(drill_json())
+
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201
+    assert len(fake_llm.calls) == 2
+    assert "sample answer" in fake_llm.calls[1]["user"]
+
+
+def test_generation_failure_is_recorded_and_returns_502(client, fake_llm, db):
+    create_item(client)
+    fake_llm.push("bad")
+    fake_llm.push("bad")
+    fake_llm.push("bad")
+
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 502
+    db.expire_all()
+    failed = db.scalars(
+        select(Drill).where(Drill.status == DrillStatus.failed)
+    ).all()
+    assert len(failed) == 1
+    assert failed[0].prompt_en is None
+    assert failed[0].llm_raw_output == "bad"
+    assert failed[0].error_note
+
+    listing = client.get("/drills", params={"status": "failed"})
+    assert listing.status_code == 200
+    assert len(listing.json()) == 1
+    assert listing.json()[0]["status"] == "failed"
+
+
+def test_expired_drill_is_not_reused(client, fake_llm, db):
+    create_item(client)
+    first = generate_drill(client, fake_llm)
+
+    drill = db.get(Drill, first["id"])
+    drill.expires_at = utc_now() - timedelta(hours=1)
+    db.commit()
+
+    fake_llm.push(drill_json())
+    second = client.post("/drills", json={})
+
+    assert second.status_code == 201
+    assert second.json()["id"] != first["id"]
+    assert len(fake_llm.calls) == 2

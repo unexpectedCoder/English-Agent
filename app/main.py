@@ -7,17 +7,38 @@ spaced-repetition state.
 
 import json
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.config import Settings, get_settings
 from app.database import Base, engine, get_db
-from app.models import Attempt, LearningItem, LearningStatus
+from app.drill_service import (
+    DrillError,
+    cancel_drill,
+    effective_status,
+    generate_drill,
+    submit_response,
+)
+from app.llm.openai_compat import OpenAICompatibleClient
+from app.llm.protocol import LLMClient, LLMConfigError, LLMError
+from app.models import Attempt, Drill, DrillStatus, LearningItem, LearningStatus
 from app.schemas import (
     AttemptCreate,
     AttemptRead,
+    DrillCreate,
+    DrillEvaluationRead,
+    DrillGrammarErrorRead,
+    DrillRead,
+    DrillResponseCreate,
+    DrillResultRead,
+    DrillTargetRead,
+    DrillTargetUsageRead,
+    DrillVocabularyFeedbackRead,
     LearningItemCreate,
     LearningItemRead,
     LearningItemUpdate,
@@ -26,14 +47,65 @@ from app.schemas import (
 from app.services import update_item_after_attempt
 
 DbDep = Annotated[Session, Depends(get_db)]
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+@lru_cache(maxsize=1)
+def _llm_client_singleton() -> LLMClient:
+    return OpenAICompatibleClient(get_settings())
+
+
+def get_llm_client() -> LLMClient:
+    """FastAPI dependency providing the configured LLM provider."""
+    return _llm_client_singleton()
+
+
+LlmDep = Annotated[LLMClient, Depends(get_llm_client)]
 
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="English Agent",
-    version="0.2.0",
+    version="0.3.0",
     description="Personal English learning memory and review API.",
 )
+
+
+@app.exception_handler(DrillError)
+async def drill_error_handler(
+    request: Request,
+    exc: DrillError,
+) -> JSONResponse:
+    """Translate domain errors (not found, conflict, invalid state) to HTTP."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+    )
+
+
+@app.exception_handler(LLMConfigError)
+async def llm_config_error_handler(
+    request: Request,
+    exc: LLMConfigError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": str(exc)},
+    )
+
+
+@app.exception_handler(LLMError)
+async def llm_error_handler(
+    request: Request,
+    exc: LLMError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        content={
+            "detail": "The language model output could not be used. "
+            "The failure was recorded for debugging; try again."
+        },
+    )
 
 
 def utc_now() -> datetime:
@@ -83,6 +155,67 @@ def attempt_to_read(attempt: Attempt) -> AttemptRead:
         feedback_en=attempt.feedback_en,
         error_note=attempt.error_note,
         created_at=attempt.created_at,
+    )
+
+
+def drill_evaluation_to_read(drill: Drill) -> DrillEvaluationRead | None:
+    """Decode a stored evaluation, injecting the mode the server enforced."""
+    if not drill.evaluation_json:
+        return None
+
+    data = json.loads(drill.evaluation_json)
+    usage = data.get("target_usage") or {}
+
+    return DrillEvaluationRead(
+        overall_outcome=data["overall_outcome"],
+        target_usage=DrillTargetUsageRead(
+            used=bool(usage.get("used")),
+            correct=bool(usage.get("correct")),
+            appropriate=bool(usage.get("appropriate")),
+            mode=drill.target_usage_mode,
+        ),
+        grammar_errors=[
+            DrillGrammarErrorRead(**error)
+            for error in data.get("grammar_errors", [])
+        ],
+        vocabulary_feedback=[
+            DrillVocabularyFeedbackRead(**feedback)
+            for feedback in data.get("vocabulary_feedback", [])
+        ],
+        feedback_to_user=data["feedback_to_user"],
+        not_assessable_reason=data.get("not_assessable_reason"),
+    )
+
+
+def drill_to_read(drill: Drill) -> DrillRead:
+    """Convert an ORM ``Drill`` to its API response schema.
+
+    The status is the effective one, so an unanswered drill whose TTL has
+    passed is reported as expired without requiring a background job.
+    """
+    item = drill.item
+    return DrillRead(
+        id=drill.id,
+        status=effective_status(drill),
+        exercise_type=drill.exercise_type,
+        prompt_en=drill.prompt_en,
+        instructions_en=drill.instructions_en,
+        target_item_id=drill.target_item_id,
+        target_item=DrillTargetRead(
+            id=item.id,
+            item_type=item.item_type,
+            value=item.value,
+            definition_en=item.definition_en,
+        ),
+        target_usage_mode=drill.target_usage_mode,
+        response_text=drill.response_text,
+        evaluation=drill_evaluation_to_read(drill),
+        attempt_id=drill.attempt_id,
+        error_note=drill.error_note,
+        created_at=drill.created_at,
+        answered_at=drill.answered_at,
+        evaluated_at=drill.evaluated_at,
+        expires_at=drill.expires_at,
     )
 
 
@@ -334,3 +467,129 @@ def list_attempts(
 
     attempts = db.scalars(statement).all()
     return [attempt_to_read(attempt) for attempt in attempts]
+
+
+@app.post("/drills", response_model=DrillRead)
+def create_drill(
+    payload: DrillCreate,
+    db: DbDep,
+    llm: LlmDep,
+    settings: SettingsDep,
+    response: Response,
+) -> DrillRead:
+    """Generate a drill for an explicit item or the next due item.
+
+    Returns 201 for a new drill and 200 when an existing unanswered drill
+    was reused.
+    """
+    result = generate_drill(
+        db=db,
+        llm=llm,
+        settings=settings,
+        item_id=payload.item_id,
+        exercise_type=payload.exercise_type,
+        target_usage_mode=payload.target_usage_mode,
+        reuse_existing=payload.reuse_existing,
+    )
+
+    response.status_code = (
+        status.HTTP_200_OK if result.reused else status.HTTP_201_CREATED
+    )
+    return drill_to_read(result.drill)
+
+
+@app.get("/drills", response_model=list[DrillRead])
+def list_drills(
+    db: DbDep,
+    drill_status: DrillStatus | None = Query(default=None, alias="status"),
+    item_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=30, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[DrillRead]:
+    """List drills, newest first, with optional filters for inspection."""
+    statement = select(Drill).order_by(Drill.created_at.desc())
+
+    if drill_status is not None:
+        if drill_status == DrillStatus.generated:
+            statement = statement.where(
+                Drill.status == DrillStatus.generated,
+                Drill.expires_at > utc_now(),
+            )
+        else:
+            statement = statement.where(Drill.status == drill_status)
+
+    if item_id is not None:
+        statement = statement.where(Drill.target_item_id == item_id)
+
+    statement = statement.offset(offset).limit(limit)
+    drills = db.scalars(statement).all()
+    return [drill_to_read(drill) for drill in drills]
+
+
+@app.get("/drills/{drill_id}", response_model=DrillRead)
+def get_drill(
+    drill_id: int,
+    db: DbDep,
+) -> DrillRead:
+    """Fetch a single drill by its ID."""
+    drill = db.get(Drill, drill_id)
+
+    if not drill:
+        raise HTTPException(status_code=404, detail="Drill not found.")
+
+    return drill_to_read(drill)
+
+
+@app.post("/drills/{drill_id}/response", response_model=DrillResultRead)
+def create_drill_response(
+    drill_id: int,
+    payload: DrillResponseCreate,
+    db: DbDep,
+    llm: LlmDep,
+    settings: SettingsDep,
+) -> DrillResultRead:
+    """Submit a learner's text answer and record the evaluation."""
+    drill = db.get(Drill, drill_id)
+
+    if not drill:
+        raise HTTPException(status_code=404, detail="Drill not found.")
+
+    drill = submit_response(
+        db=db,
+        llm=llm,
+        settings=settings,
+        drill=drill,
+        response_text=payload.response_text,
+    )
+
+    attempt = db.get(Attempt, drill.attempt_id)
+    evaluation = drill_evaluation_to_read(drill)
+
+    if attempt is None or evaluation is None:
+        # Defensive: the service only returns evaluated drills.
+        raise HTTPException(
+            status_code=500,
+            detail="The drill evaluation could not be loaded.",
+        )
+
+    return DrillResultRead(
+        drill=drill_to_read(drill),
+        evaluation=evaluation,
+        attempt=attempt_to_read(attempt),
+        item=item_to_read(drill.item),
+    )
+
+
+@app.post("/drills/{drill_id}/cancel", response_model=DrillRead)
+def cancel_drill_endpoint(
+    drill_id: int,
+    db: DbDep,
+) -> DrillRead:
+    """Cancel an unanswered drill."""
+    drill = db.get(Drill, drill_id)
+
+    if not drill:
+        raise HTTPException(status_code=404, detail="Drill not found.")
+
+    drill = cancel_drill(db=db, drill=drill)
+    return drill_to_read(drill)
