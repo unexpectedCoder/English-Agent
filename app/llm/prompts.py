@@ -13,8 +13,8 @@ import json
 
 from app.models import Drill, LearningItem, LearningStage
 
-PROMPT_VERSION_GENERATION = "drill-gen-v3"
-PROMPT_VERSION_EVALUATION = "drill-eval-v3"
+PROMPT_VERSION_GENERATION = "drill-gen-v4"
+PROMPT_VERSION_EVALUATION = "drill-eval-v4"
 PROMPT_VERSION_QUICK_ITEM = "item-quick-v1"
 
 GENERATION_TEMPERATURE = 0.7
@@ -78,6 +78,30 @@ Return JSON only, with exactly these keys: exercise_type, prompt_en, instruction
 exercise_type must be "answer_with_target".
 """
 
+_GENERATION_SYSTEM_TRANSFORM = """\
+You are the drill generator inside a personal English-learning agent.
+You write exactly one short controlled-transformation drill for one adult learner.
+
+This is a controlled transformation: the learner rewrites one given sentence so
+that it naturally uses the target item.
+
+Hard rules:
+- prompt_en must be exactly one short, natural English sentence of 8-20 words.
+  It must NOT contain the target item or its pattern.
+- instructions_en must tell the learner to rewrite that sentence so it uses the
+  target item naturally while keeping the meaning close to the original. It must
+  explicitly quote the target item in single quotes and ask for one sentence.
+- The given sentence must make the target item genuinely usable.
+- Never rewrite the sentence yourself. Never include a model answer, a sample
+  sentence, or a paraphrase the learner could copy. Do not use phrases such as
+  "for example", "e.g.", "something like", "you can say", or "try saying".
+- All learner-facing text must be written in English only.
+- Do not mention tests, algorithms, AI or language models.
+
+Return JSON only, with exactly these keys: exercise_type, prompt_en, instructions_en.
+exercise_type must be "transform_sentence".
+"""
+
 _EVALUATION_SYSTEM = """\
 You are the response evaluator inside a personal English-learning agent.
 You judge one short text answer to one drill. You are conservative and precise.
@@ -99,6 +123,12 @@ Mode matters:
 - In spontaneous mode the learner was not told which item to use. If the target does
   not appear naturally, return not_assessable with the reason "The target did not
   appear in the answer." Do not treat that as a mistake.
+
+Exercise types:
+- answer_with_target: the learner answers a question or mini-task.
+- transform_sentence: the learner rewrites one given sentence so that it uses the
+  target. The given sentence is only context, not a model answer. Judge the learner's
+  rewritten sentence: whether the target is present, correct and appropriate.
 
 Outcome rules:
 - Use not_assessable when the response is too short to judge, off-topic, mostly not
@@ -131,6 +161,14 @@ _GENERATION_SCHEMA = {
     "exercise_type": "answer_with_target",
     "prompt_en": "string, the question or mini-task shown to the learner",
     "instructions_en": "string, how to answer (quoting the target only in prompted mode)",
+}
+
+_TRANSFORM_GENERATION_SCHEMA = {
+    "exercise_type": "transform_sentence",
+    "prompt_en": "string, one source sentence the learner will rewrite",
+    "instructions_en": (
+        "string, how to rewrite it using the target (quoted once)"
+    ),
 }
 
 _QUICK_ITEM_SYSTEM = """\
@@ -260,11 +298,15 @@ def build_generation_prompt(
     learning_stage: str | None = None,
 ) -> tuple[str, str]:
     """Return ``(system, user)`` messages for drill generation."""
-    system = (
-        _GENERATION_SYSTEM_SPONTANEOUS
-        if target_usage_mode == "spontaneous"
-        else _GENERATION_SYSTEM_PROMPTED
-    )
+    if exercise_type == "transform_sentence":
+        system = _GENERATION_SYSTEM_TRANSFORM
+        schema = _TRANSFORM_GENERATION_SCHEMA
+    elif target_usage_mode == "spontaneous":
+        system = _GENERATION_SYSTEM_SPONTANEOUS
+        schema = _GENERATION_SCHEMA
+    else:
+        system = _GENERATION_SYSTEM_PROMPTED
+        schema = _GENERATION_SCHEMA
     payload = {
         "task": "generate_one_drill",
         "exercise_type": exercise_type,
@@ -272,7 +314,7 @@ def build_generation_prompt(
         "learning_stage": learning_stage or _stage_value(item),
         "target_item": item_snapshot(item),
         "recent_prompts": recent_prompts,
-        "output_schema": _GENERATION_SCHEMA,
+        "output_schema": schema,
     }
     user = (
         "Generate one drill for the learner from this context. Return JSON only.\n\n"

@@ -27,7 +27,7 @@ class StrictModel(BaseModel):
 class GeneratedDrillPayload(StrictModel):
     """A single drill as produced by the generator prompt."""
 
-    exercise_type: Literal["answer_with_target"]
+    exercise_type: Literal["answer_with_target", "transform_sentence"]
     prompt_en: str = Field(min_length=5, max_length=400)
     instructions_en: str = Field(min_length=5, max_length=400)
 

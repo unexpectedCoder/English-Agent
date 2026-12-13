@@ -24,6 +24,15 @@ VALID_DRILL = {
     ),
 }
 
+VALID_TRANSFORM_DRILL = {
+    "exercise_type": "transform_sentence",
+    "prompt_en": "Most people prefer to work from home these days.",
+    "instructions_en": (
+        f"Rewrite the sentence so it uses the expression '{TARGET}' "
+        "naturally."
+    ),
+}
+
 VALID_EVALUATION = {
     "overall_outcome": "success",
     "target_usage": {"used": True, "correct": True, "appropriate": True},
@@ -63,6 +72,22 @@ def test_valid_output_is_returned_on_first_attempt():
     assert result.attempts == 1
     assert result.payload.prompt_en == VALID_DRILL["prompt_en"]
     assert len(fake.calls) == 1
+
+
+def test_transform_payload_is_accepted():
+    fake = FakeLLMClient([json.dumps(VALID_TRANSFORM_DRILL)])
+    result = run_drill_validation(fake)
+
+    assert result.payload.exercise_type == "transform_sentence"
+    assert result.attempts == 1
+
+
+def test_unknown_exercise_type_is_rejected_by_schema():
+    payload = dict(VALID_DRILL, exercise_type="gap_fill")
+    fake = FakeLLMClient([json.dumps(payload)] * 3)
+
+    with pytest.raises(LLMOutputError):
+        run_drill_validation(fake)
 
 
 def test_invalid_json_is_repaired():

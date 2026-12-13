@@ -83,6 +83,21 @@ def spontaneous_drill_json(
     return drill_json(prompt_en=prompt_en, instructions_en=instructions_en)
 
 
+def transform_drill_json(
+    prompt_en: str = "Most people prefer to work from home these days.",
+    instructions_en: str = (
+        "Rewrite the sentence so it uses the expression "
+        f"'{TARGET}' naturally. Keep the meaning close to the original."
+    ),
+) -> str:
+    """A controlled transformation: rewrite one sentence to use the target."""
+    return drill_json(
+        prompt_en=prompt_en,
+        instructions_en=instructions_en,
+        exercise_type="transform_sentence",
+    )
+
+
 def evaluation_json(
     overall_outcome: str = "success",
     used: bool = True,

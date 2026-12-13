@@ -13,6 +13,7 @@ from tests.factories import (
     generate_drill,
     make_item,
     spontaneous_drill_json,
+    transform_drill_json,
 )
 
 
@@ -278,3 +279,123 @@ def test_spontaneous_generation_uses_the_spontaneous_system_prompt():
 
     assert "This is a spontaneous drill" in spontaneous_system
     assert "This is a spontaneous drill" not in prompted_system
+
+
+def test_controlled_item_generates_a_transformation_drill(
+    client, fake_llm, db
+):
+    item = create_item(client)
+    _advance_item(db, item, LearningStage.controlled)
+
+    fake_llm.push(transform_drill_json())
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["exercise_type"] == "transform_sentence"
+    assert body["target_usage_mode"] == "prompted"
+    assert TARGET.lower() not in body["prompt_en"].lower()
+    assert TARGET.lower() in body["instructions_en"].lower()
+
+
+def test_recognition_item_generates_a_transformation_drill(
+    client, fake_llm, db
+):
+    item = create_item(client)
+    _advance_item(db, item, LearningStage.recognition)
+
+    fake_llm.push(transform_drill_json())
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201, response.text
+    assert response.json()["exercise_type"] == "transform_sentence"
+
+
+def test_explicit_transform_is_honored(client, fake_llm):
+    create_item(client)
+    fake_llm.push(transform_drill_json())
+
+    response = client.post(
+        "/drills", json={"exercise_type": "transform_sentence"}
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["exercise_type"] == "transform_sentence"
+    assert body["target_usage_mode"] == "prompted"
+
+
+def test_transform_with_spontaneous_mode_is_rejected(client, fake_llm):
+    create_item(client)
+
+    response = client.post(
+        "/drills",
+        json={
+            "exercise_type": "transform_sentence",
+            "target_usage_mode": "spontaneous",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "prompted" in response.json()["detail"]
+    assert fake_llm.calls == []
+
+
+def test_wrong_exercise_type_triggers_a_repair(client, fake_llm):
+    create_item(client)
+    fake_llm.push(drill_json())  # answer_with_target, not the requested type
+    fake_llm.push(transform_drill_json())
+
+    response = client.post(
+        "/drills", json={"exercise_type": "transform_sentence"}
+    )
+
+    assert response.status_code == 201, response.text
+    assert len(fake_llm.calls) == 2
+    assert response.json()["exercise_type"] == "transform_sentence"
+
+
+def test_transform_prompt_with_target_triggers_a_repair(client, fake_llm):
+    create_item(client)
+    fake_llm.push(
+        transform_drill_json(prompt_en=f"I agree with you {TARGET}.")
+    )
+    fake_llm.push(transform_drill_json())
+
+    response = client.post(
+        "/drills", json={"exercise_type": "transform_sentence"}
+    )
+
+    assert response.status_code == 201, response.text
+    assert len(fake_llm.calls) == 2
+    assert "must not contain the target" in fake_llm.calls[1]["user"]
+
+
+def test_transform_and_answer_drills_are_not_reused_across_types(
+    client, fake_llm
+):
+    create_item(client)
+    first = generate_drill(client, fake_llm)  # answer_with_target
+
+    fake_llm.push(transform_drill_json())
+    second = client.post(
+        "/drills", json={"exercise_type": "transform_sentence"}
+    )
+
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] != first["id"]
+
+
+def test_transform_generation_uses_the_transform_system_prompt():
+    item = make_item()
+
+    transform_system, _ = build_generation_prompt(
+        item=item,
+        exercise_type="transform_sentence",
+        target_usage_mode="prompted",
+        recent_prompts=[],
+        learning_stage="controlled",
+    )
+
+    assert "controlled-transformation" in transform_system
+    assert 'exercise_type must be "transform_sentence"' in transform_system

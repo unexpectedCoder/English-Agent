@@ -47,6 +47,11 @@ from app.services import (
 )
 
 EXERCISE_ANSWER_WITH_TARGET = "answer_with_target"
+EXERCISE_TRANSFORM_SENTENCE = "transform_sentence"
+SUPPORTED_EXERCISE_TYPES = (
+    EXERCISE_ANSWER_WITH_TARGET,
+    EXERCISE_TRANSFORM_SENTENCE,
+)
 
 # Text production drills make no sense for these item types yet.
 SUPPORTED_TARGET_TYPES = (
@@ -164,25 +169,38 @@ def generate_drill(
     llm: LLMClient,
     settings: Settings,
     item_id: int | None = None,
-    exercise_type: str = EXERCISE_ANSWER_WITH_TARGET,
+    exercise_type: str = "auto",
     target_usage_mode: str | TargetUsageMode = "auto",
     reuse_existing: bool = True,
 ) -> GenerationResult:
     """Select an item and generate (or reuse) one drill for it."""
-    if exercise_type != EXERCISE_ANSWER_WITH_TARGET:
-        raise UnsupportedTargetError(
-            "Only the 'answer_with_target' exercise type is available."
-        )
-
     item = select_target_item(db, item_id)
     stage = current_stage(item)
+    resolved_type = _resolve_exercise_type(exercise_type, stage)
+
+    raw_mode = (
+        target_usage_mode.value
+        if isinstance(target_usage_mode, TargetUsageMode)
+        else target_usage_mode
+    )
+    if (
+        resolved_type == EXERCISE_TRANSFORM_SENTENCE
+        and raw_mode == "spontaneous"
+    ):
+        raise UnsupportedTargetError(
+            "Controlled transformation drills are only available in "
+            "prompted mode."
+        )
+
     mode = _resolve_usage_mode(target_usage_mode, stage)
+    if resolved_type == EXERCISE_TRANSFORM_SENTENCE:
+        mode = TargetUsageMode.prompted
 
     if reuse_existing:
         existing = _find_reusable_drill(
             db,
             item=item,
-            exercise_type=exercise_type,
+            exercise_type=resolved_type,
             target_usage_mode=mode,
         )
         if existing is not None:
@@ -191,7 +209,7 @@ def generate_drill(
     recent_prompts = _recent_prompts(db, item.id)
     system, user = build_generation_prompt(
         item=item,
-        exercise_type=exercise_type,
+        exercise_type=resolved_type,
         target_usage_mode=mode.value,
         recent_prompts=recent_prompts,
         learning_stage=stage.value,
@@ -208,7 +226,7 @@ def generate_drill(
             temperature=GENERATION_TEMPERATURE,
             prompt_version=PROMPT_VERSION_GENERATION,
             semantic_check=lambda payload: check_generated_drill(
-                payload, item, mode
+                payload, item, mode, resolved_type
             ),
         )
     except LLMConfigError:
@@ -217,7 +235,7 @@ def generate_drill(
         _persist_failed_generation(
             db,
             item=item,
-            exercise_type=exercise_type,
+            exercise_type=resolved_type,
             target_usage_mode=mode,
             settings=settings,
             exc=exc,
@@ -433,6 +451,27 @@ def cancel_drill(*, db: Session, drill: Drill) -> Drill:
     return drill
 
 
+def _resolve_exercise_type(
+    requested: str,
+    stage: LearningStage,
+) -> str:
+    """Turn ``auto`` into the exercise implied by the item's stage.
+
+    Lower stages get a scaffolded controlled transformation; the production
+    stages keep the open ``answer_with_target`` drill.
+    """
+    if requested == "auto":
+        if stage in (LearningStage.recognition, LearningStage.controlled):
+            return EXERCISE_TRANSFORM_SENTENCE
+        return EXERCISE_ANSWER_WITH_TARGET
+    if requested not in SUPPORTED_EXERCISE_TYPES:
+        raise UnsupportedTargetError(
+            "exercise_type must be 'auto', 'answer_with_target' or "
+            "'transform_sentence'."
+        )
+    return requested
+
+
 def _resolve_usage_mode(
     requested: str | TargetUsageMode,
     stage: LearningStage,
@@ -502,13 +541,17 @@ def check_generated_drill(
     payload: GeneratedDrillPayload,
     item: LearningItem,
     mode: TargetUsageMode = TargetUsageMode.prompted,
+    exercise_type: str = EXERCISE_ANSWER_WITH_TARGET,
 ) -> list[str]:
-    """Semantic checks that need the target item and the drill mode.
+    """Semantic checks that need the target item, mode and exercise type.
 
     Prompted drills must quote the target; spontaneous drills must never
-    reveal it, otherwise the learner cannot produce it unprompted.
+    reveal it, otherwise the learner cannot produce it unprompted. A
+    controlled transformation must leave the target out of the source
+    sentence so the learner has to add it.
     """
     instructions = payload.instructions_en.lower()
+    prompt = payload.prompt_en.lower()
     combined = f"{payload.prompt_en}\n{payload.instructions_en}".lower()
     candidates = [item.value]
     if item.pattern:
@@ -519,8 +562,24 @@ def check_generated_drill(
         for candidate in candidates
         if candidate.strip() and candidate.strip().lower() in combined
     ]
+    present_in_prompt = [
+        candidate
+        for candidate in candidates
+        if candidate.strip() and candidate.strip().lower() in prompt
+    ]
 
     problems: list[str] = []
+
+    if payload.exercise_type != exercise_type:
+        problems.append(
+            f"exercise_type must be '{exercise_type}' for this drill."
+        )
+
+    if exercise_type == EXERCISE_TRANSFORM_SENTENCE and present_in_prompt:
+        problems.append(
+            "For a controlled transformation, prompt_en must not contain "
+            f"the target item ('{item.value}'); the learner has to add it."
+        )
 
     if mode == TargetUsageMode.spontaneous:
         if present:

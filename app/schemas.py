@@ -143,7 +143,9 @@ class DrillCreate(BaseModel):
     """Payload for requesting a drill."""
 
     item_id: int | None = None
-    exercise_type: Literal["answer_with_target"] = "answer_with_target"
+    exercise_type: Literal[
+        "auto", "answer_with_target", "transform_sentence"
+    ] = "auto"
     target_usage_mode: Literal["auto", "prompted", "spontaneous"] = "auto"
     reuse_existing: bool = True
 
