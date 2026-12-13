@@ -173,6 +173,20 @@ body {
   flex: 1 1 180px;
 }
 
+.feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.feedback-actions .primary {
+  flex: 1 1 180px;
+}
+
+.feedback-actions .secondary {
+  flex: 0 0 auto;
+}
+
 .secondary {
   flex: 0 0 auto;
   min-height: 52px;
@@ -198,6 +212,27 @@ body {
 .secondary.recording {
   border-color: var(--failure);
   color: var(--failure);
+}
+
+.ghost {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.ghost:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.ghost:active {
+  transform: translateY(1px);
 }
 
 .item-form {

@@ -255,30 +255,6 @@ async def transcription_error_handler(
     )
 
 
-@app.exception_handler(SpeechConfigError)
-async def speech_config_error_handler(
-    request: Request,
-    exc: SpeechConfigError,
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={"detail": SPEECH_NOT_CONFIGURED_DETAIL},
-    )
-
-
-@app.exception_handler(SpeechError)
-async def speech_error_handler(
-    request: Request,
-    exc: SpeechError,
-) -> JSONResponse:
-    # The provider's reply is intentionally discarded; only this fixed
-    # English notice reaches the learner, whose UI then uses the browser voice.
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={"detail": SPEECH_UNAVAILABLE_DETAIL},
-    )
-
-
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -1050,12 +1026,15 @@ async def transcribe_input(
 def speak_text(
     payload: SpeechCreate,
     speech: SpeechDep,
+    settings: SettingsDep,
 ) -> Response:
     """Speak a short English reply.
 
     Returns encoded audio (MP3). When speech output is not configured this
     reports 503 and the learner UI uses the browser's built-in voice instead.
-    The text is never stored or logged.
+    The text is never stored or logged. Every response advertises the
+    configured playback speed so the client can apply it to server audio and
+    to the browser voice alike.
     """
     text = payload.text.strip()
     if not text:
@@ -1064,9 +1043,37 @@ def speak_text(
             detail=_SPEECH_EMPTY,
         )
 
-    audio = speech.synthesize(text=text)
+    headers = _speech_headers(settings)
+
+    try:
+        audio = speech.synthesize(text=text)
+    except SpeechConfigError:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": SPEECH_NOT_CONFIGURED_DETAIL},
+            headers=headers,
+        )
+    except SpeechError:
+        # The provider's reply is intentionally discarded; only this fixed
+        # English notice reaches the learner, whose UI then uses the browser
+        # voice at the configured speed.
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": SPEECH_UNAVAILABLE_DETAIL},
+            headers=headers,
+        )
+
     return Response(
         content=audio,
         media_type=SPEECH_CONTENT_TYPE,
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )
+
+
+def _speech_headers(settings: Settings) -> dict[str, str]:
+    """Response headers shared by successful and unavailable speech replies."""
+    speed = settings.tts_speed if settings.tts_speed is not None else 1.0
+    return {
+        "Cache-Control": "no-store",
+        "X-Speech-Speed": f"{speed:g}",
+    }

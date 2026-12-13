@@ -16,6 +16,7 @@ const ui = {
   drillInstructions: el("drill-instructions"),
   drillTarget: el("drill-target"),
   targetRow: el("target-row"),
+  replayChallenge: el("replay-challenge"),
   answer: el("answer"),
   micButton: el("mic-button"),
   submitButton: el("submit-button"),
@@ -24,6 +25,7 @@ const ui = {
   feedbackText: el("feedback-text"),
   corrections: el("corrections"),
   notAssessable: el("not-assessable"),
+  replayButton: el("replay-feedback"),
   nextButton: el("next-button"),
   status: el("status"),
 };
@@ -33,6 +35,13 @@ const OUTCOME_LABELS = {
   partial_success: "Target used with problems",
   failure: "Target not used",
   not_assessable: "Not assessable",
+};
+
+const OUTCOME_SPEECH = {
+  success: "The target was used correctly.",
+  partial_success: "The target was used with some problems.",
+  failure: "The target was not used.",
+  not_assessable: "That answer could not be assessed reliably.",
 };
 
 let currentDrillId = null;
@@ -102,6 +111,16 @@ let voiceGeneration = 0;
 // when the server has no speech model configured (503) or is unreachable.
 let speechAudio = null;
 let serverSpeechDisabled = false;
+// Kept so the learner can replay the most recent feedback, including after
+// the browser blocked automatic speech following the request.
+let lastFeedbackSpeech = "";
+// The challenge is spoken when the drill appears and can be replayed after
+// the browser blocked that automatic speech.
+let lastChallengeSpeech = "";
+// The server reports TTS_SPEED on every /speak response. The same value is
+// applied to server audio (playback rate) and to the browser voice, because
+// providers commonly ignore the `speed` request field.
+let speechSpeed = 0.85;
 
 function showScreen(name) {
   ui.startScreen.hidden = name !== "start";
@@ -424,9 +443,38 @@ function browserSpeak(text) {
   }
   const utterance = new window.SpeechSynthesisUtterance(text);
   utterance.lang = "en-US";
-  // A little slower than default; the server voice uses TTS_SPEED.
-  utterance.rate = 0.85;
+  utterance.rate = speechSpeed;
   window.speechSynthesis.speak(utterance);
+}
+
+function rememberSpeechSpeed(response) {
+  const raw = response.headers.get("X-Speech-Speed");
+  if (raw === null) {
+    return;
+  }
+  const speed = Number.parseFloat(raw);
+  if (Number.isFinite(speed)) {
+    speechSpeed = Math.min(4, Math.max(0.25, speed));
+  }
+}
+
+// The /speak endpoint accepts at most 1200 characters. Cut on a sentence
+// boundary so a long evaluation is not spoken mid-word.
+const MAX_SPEECH_CHARS = 1200;
+
+function clampSpeech(text) {
+  if (text.length <= MAX_SPEECH_CHARS) {
+    return text;
+  }
+  const clipped = text.slice(0, MAX_SPEECH_CHARS);
+  const boundary = Math.max(
+    clipped.lastIndexOf(". "),
+    clipped.lastIndexOf("? "),
+    clipped.lastIndexOf("! "),
+  );
+  return boundary > MAX_SPEECH_CHARS / 2
+    ? clipped.slice(0, boundary + 1)
+    : clipped;
 }
 
 // Prefer the configured server voice. If it is unconfigured (503) or gone,
@@ -447,6 +495,7 @@ function speak(text) {
     body: JSON.stringify({ text }),
   })
     .then(async (response) => {
+      rememberSpeechSpeed(response);
       if (!response.ok) {
         if ([404, 501, 503].includes(response.status)) {
           serverSpeechDisabled = true;
@@ -457,6 +506,8 @@ function speak(text) {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       speechAudio = audio;
+      audio.playbackRate = speechSpeed;
+      audio.preservesPitch = true;
       const release = () => {
         URL.revokeObjectURL(url);
         if (speechAudio === audio) {
@@ -582,6 +633,7 @@ async function addItem() {
 async function startDrill() {
   setStatus("");
   resetVoice();
+  stopSpeech();
   setBusy(ui.startButton, true);
   ui.startNote.hidden = true;
 
@@ -604,8 +656,10 @@ async function startDrill() {
         : "";
     }
     ui.answer.value = "";
+    lastChallengeSpeech = challengeSpeech(drill);
     showScreen("drill");
     ui.answer.focus();
+    speakChallenge();
   } catch (error) {
     if (!navigator.onLine) {
       setStatus("You appear to be offline. Reconnect and try again.");
@@ -634,6 +688,7 @@ async function submitAnswer() {
   }
 
   setStatus("");
+  stopSpeech();
   setBusy(ui.submitButton, true);
 
   try {
@@ -643,6 +698,7 @@ async function submitAnswer() {
     });
     renderFeedback(result);
     showScreen("feedback");
+    speakFeedback();
   } catch (error) {
     if (!navigator.onLine) {
       setStatus("You appear to be offline. Reconnect and try again.");
@@ -693,9 +749,66 @@ function renderFeedback(result) {
     ui.notAssessable.textContent = "";
     ui.notAssessable.hidden = true;
   }
+
+  lastFeedbackSpeech = feedbackSpeech(result);
+}
+
+// Speak the outcome, the learner-facing feedback, and at most two corrections.
+// The server already limits corrections to two; the slice guards that rule.
+function feedbackSpeech(result) {
+  const evaluation = (result && result.evaluation) || {};
+  const outcome = evaluation.overall_outcome || "not_assessable";
+  const parts = [OUTCOME_SPEECH[outcome] || "The result is not available."];
+
+  if (evaluation.feedback_to_user) {
+    parts.push(evaluation.feedback_to_user.trim());
+  }
+  if (outcome === "not_assessable" && evaluation.not_assessable_reason) {
+    parts.push(evaluation.not_assessable_reason.trim());
+  }
+
+  const corrections = [];
+  for (const error of evaluation.grammar_errors || []) {
+    const explanation = (error.explanation_en || "").trim();
+    const correction = `Change ${error.original} to ${error.correction}.`;
+    corrections.push(explanation ? `${correction} ${explanation}` : correction);
+  }
+  for (const feedback of evaluation.vocabulary_feedback || []) {
+    corrections.push(`Change ${feedback.original} to ${feedback.suggestion}.`);
+  }
+  parts.push(...corrections.slice(0, 2));
+
+  return clampSpeech(parts.filter(Boolean).join(" "));
+}
+
+function speakFeedback() {
+  if (lastFeedbackSpeech) {
+    speak(lastFeedbackSpeech);
+  }
+}
+
+// The task as it appears on screen: the question and how to answer it. Prompted
+// drills already quote the target in the instructions, and spontaneous drills
+// must not reveal it, so the target row is not spoken separately.
+function challengeSpeech(drill) {
+  const parts = [];
+  if (drill && drill.prompt_en) {
+    parts.push(drill.prompt_en.trim());
+  }
+  if (drill && drill.instructions_en) {
+    parts.push(drill.instructions_en.trim());
+  }
+  return clampSpeech(parts.filter(Boolean).join(" "));
+}
+
+function speakChallenge() {
+  if (lastChallengeSpeech) {
+    speak(lastChallengeSpeech);
+  }
 }
 
 async function nextDrill() {
+  stopSpeech();
   await refreshDue();
   await startDrill();
 }
@@ -703,8 +816,10 @@ async function nextDrill() {
 ui.startButton.addEventListener("click", startDrill);
 ui.submitButton.addEventListener("click", submitAnswer);
 ui.micButton.addEventListener("click", () => handleVoiceClick("answer"));
+ui.replayChallenge.addEventListener("click", speakChallenge);
 ui.itemMic.addEventListener("click", () => handleVoiceClick("item"));
 ui.addItemButton.addEventListener("click", addItem);
+ui.replayButton.addEventListener("click", speakFeedback);
 ui.nextButton.addEventListener("click", nextDrill);
 ui.itemForm.addEventListener("submit", (event) => {
   event.preventDefault();

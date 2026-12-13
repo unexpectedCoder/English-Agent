@@ -70,6 +70,9 @@
         <p id="target-row" class="target-row">
           Target: <span id="drill-target" class="target"></span>
         </p>
+        <button id="replay-challenge" class="ghost" type="button">
+          Replay challenge
+        </button>
         <textarea
           id="answer"
           class="answer"
@@ -97,9 +100,14 @@
         <p id="feedback-text" class="feedback"></p>
         <ul id="corrections" class="corrections"></ul>
         <p id="not-assessable" class="note" hidden></p>
-        <button id="next-button" class="primary" type="button">
-          Next drill
-        </button>
+        <div class="feedback-actions">
+          <button id="replay-feedback" class="secondary" type="button">
+            Replay feedback
+          </button>
+          <button id="next-button" class="primary" type="button">
+            Next drill
+          </button>
+        </div>
       </section>
 
       <p id="status" class="status" role="status" hidden></p>

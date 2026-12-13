@@ -78,8 +78,19 @@ def test_app_js_supports_voice_intake_and_spoken_replies(client):
     assert '"/transcribe"' in body
     assert '"/speak"' in body
     assert "speechSynthesis" in body
-    assert "utterance.rate = 0.85" in body
+    assert "utterance.rate = speechSpeed" in body
     assert "insertTranscript" in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_applies_configured_speech_speed(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "let speechSpeed = 0.85" in body
+    assert 'response.headers.get("X-Speech-Speed")' in body
+    assert "audio.playbackRate = speechSpeed" in body
+    assert "utterance.rate = speechSpeed" in body
+    assert "utterance.rate = 0.85" not in body
     assert not _CYRILLIC.search(body)
 
 
@@ -88,6 +99,79 @@ def test_app_js_hints_at_adding_items_when_nothing_is_due(client):
 
     assert "Nothing is due right now." in body
     assert "Add a word or phrase above" in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_feedback_screen_offers_replay(client):
+    body = client.get("/app").text
+
+    assert 'id="replay-feedback"' in body
+    assert "Replay feedback" in body
+    assert 'id="next-button"' in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_drill_screen_offers_replay_challenge(client):
+    body = client.get("/app").text
+
+    assert 'id="replay-challenge"' in body
+    assert "Replay challenge" in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_speaks_challenge_with_replay(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "function challengeSpeech(" in body
+    assert "function speakChallenge(" in body
+    assert 'ui.replayChallenge.addEventListener("click", speakChallenge)' in body
+    assert not _CYRILLIC.search(body)
+
+    speech_fn = body.split("function challengeSpeech(", 1)[1].split("\n}\n", 1)[0]
+    assert "prompt_en" in speech_fn
+    assert "instructions_en" in speech_fn
+    assert "clampSpeech" in speech_fn
+
+    start_drill = body.split("async function startDrill()", 1)[1].split("\n}\n", 1)[0]
+    assert 'showScreen("drill")' in start_drill
+    assert "speakChallenge()" in start_drill
+
+    submit = body.split("async function submitAnswer()", 1)[1].split("\n}\n", 1)[0]
+    assert "stopSpeech()" in submit
+
+
+def test_app_js_speaks_feedback_with_replay(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "function feedbackSpeech(" in body
+    assert "function speakFeedback(" in body
+    assert "OUTCOME_SPEECH" in body
+    assert "MAX_SPEECH_CHARS = 1200" in body
+    assert 'ui.replayButton.addEventListener("click", speakFeedback)' in body
+    assert not _CYRILLIC.search(body)
+
+    speech_fn = body.split("function feedbackSpeech(", 1)[1].split("\n}\n", 1)[0]
+    assert "overall_outcome" in speech_fn
+    assert "feedback_to_user" in speech_fn
+    assert "not_assessable_reason" in speech_fn
+    assert "grammar_errors" in speech_fn
+    assert "vocabulary_feedback" in speech_fn
+    assert "slice(0, 2)" in speech_fn
+
+
+def test_app_js_auto_speaks_feedback_and_stops_it_when_leaving(client):
+    body = client.get("/app/static/app.js").text
+
+    submit = body.split("async function submitAnswer()", 1)[1].split("\n}\n", 1)[0]
+    assert 'showScreen("feedback")' in submit
+    assert "speakFeedback()" in submit
+
+    next_drill = body.split("async function nextDrill()", 1)[1].split("\n}\n", 1)[0]
+    assert "stopSpeech()" in next_drill
+
+    start_drill = body.split("async function startDrill()", 1)[1].split("\n}\n", 1)[0]
+    assert "stopSpeech()" in start_drill
+
     assert not _CYRILLIC.search(body)
 
 

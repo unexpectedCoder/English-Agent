@@ -69,8 +69,9 @@ class OpenAISpeechSynthesizer:
             "voice": self._settings.tts_voice,
             "response_format": "mp3",
         }
-        if self._settings.tts_speed is not None:
-            payload["speed"] = self._settings.tts_speed
+        # Playback speed is applied by the learner UI from the
+        # X-Speech-Speed response header. Providers commonly ignore or reject
+        # the `speed` field, so it is deliberately not sent here.
 
         try:
             response = self._http_client.post(

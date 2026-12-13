@@ -46,8 +46,8 @@ class Settings:
     tts_base_url: str = ""
     tts_timeout_seconds: float | None = None
     tts_voice: str = "alloy"
-    # Playback speed. ``None`` omits the provider parameter for endpoints
-    # that reject it; 0.85 is a little slower than normal speech.
+    # Playback speed applied by the learner UI to server audio and to the
+    # browser voice. ``None`` means normal speed (1.0).
     tts_speed: float | None = 0.85
 
 
