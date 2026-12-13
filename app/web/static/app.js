@@ -121,6 +121,13 @@ let lastChallengeSpeech = "";
 // applied to server audio (playback rate) and to the browser voice, because
 // providers commonly ignore the `speed` request field.
 let speechSpeed = 0.85;
+// Only the newest speech request may play. Stopping or replacing speech bumps
+// the generation and aborts the request still in flight.
+let speechGeneration = 0;
+let speechAbort = null;
+let speechUrl = null;
+let speechActive = false;
+let speechSource = null;
 
 function showScreen(name) {
   ui.startScreen.hidden = name !== "start";
@@ -425,6 +432,14 @@ function handleVoiceClick(sourceKey) {
 }
 
 function stopSpeech() {
+  speechGeneration += 1;
+  speechActive = false;
+  speechSource = null;
+  updateSpeechButtons();
+  if (speechAbort) {
+    speechAbort.abort();
+    speechAbort = null;
+  }
   if ("speechSynthesis" in window) {
     window.speechSynthesis.cancel();
   }
@@ -432,18 +447,55 @@ function stopSpeech() {
     speechAudio.pause();
     speechAudio = null;
   }
+  if (speechUrl) {
+    URL.revokeObjectURL(speechUrl);
+    speechUrl = null;
+  }
 }
 
-function browserSpeak(text) {
+function setSpeechButton(button, playing, idleLabel) {
+  button.textContent = playing ? "Stop" : idleLabel;
+  button.classList.toggle("playing", playing);
+}
+
+function updateSpeechButtons() {
+  setSpeechButton(
+    ui.replayChallenge,
+    speechActive && speechSource === "challenge",
+    "Replay challenge",
+  );
+  setSpeechButton(
+    ui.replayButton,
+    speechActive && speechSource === "feedback",
+    "Replay feedback",
+  );
+}
+
+function finishSpeech(generation) {
+  if (generation !== speechGeneration) {
+    return;
+  }
+  speechActive = false;
+  speechSource = null;
+  updateSpeechButtons();
+}
+
+function browserSpeak(text, generation) {
+  if (generation !== speechGeneration) {
+    return;
+  }
   if (
     !("speechSynthesis" in window) ||
     typeof window.SpeechSynthesisUtterance !== "function"
   ) {
+    finishSpeech(generation);
     return;
   }
   const utterance = new window.SpeechSynthesisUtterance(text);
   utterance.lang = "en-US";
   utterance.rate = speechSpeed;
+  utterance.onend = () => finishSpeech(generation);
+  utterance.onerror = () => finishSpeech(generation);
   window.speechSynthesis.speak(utterance);
 }
 
@@ -478,53 +530,90 @@ function clampSpeech(text) {
 }
 
 // Prefer the configured server voice. If it is unconfigured (503) or gone,
-// fall back to the browser voice for this and later replies.
-function speak(text) {
+// fall back to the browser voice for this and later replies. A new reply
+// aborts any earlier request so a slow response cannot speak out of order.
+function speak(text, source = null) {
   if (!text) {
     return;
   }
   stopSpeech();
+  const generation = speechGeneration;
+  speechActive = true;
+  speechSource = source;
+  updateSpeechButtons();
+
   if (serverSpeechDisabled) {
-    browserSpeak(text);
+    browserSpeak(text, generation);
     return;
   }
+
+  const controller = new AbortController();
+  speechAbort = controller;
 
   fetch("/speak", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text }),
+    signal: controller.signal,
   })
     .then(async (response) => {
+      if (generation !== speechGeneration) {
+        return;
+      }
       rememberSpeechSpeed(response);
       if (!response.ok) {
         if ([404, 501, 503].includes(response.status)) {
           serverSpeechDisabled = true;
         }
+        if (speechAbort === controller) {
+          speechAbort = null;
+        }
         throw new Error("Speech output is not available.");
       }
       const blob = await response.blob();
+      if (generation !== speechGeneration) {
+        return;
+      }
+
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      speechUrl = url;
       speechAudio = audio;
       audio.playbackRate = speechSpeed;
       audio.preservesPitch = true;
+
       const release = () => {
-        URL.revokeObjectURL(url);
         if (speechAudio === audio) {
           speechAudio = null;
         }
+        if (speechUrl === url) {
+          URL.revokeObjectURL(url);
+          speechUrl = null;
+        }
+        if (speechAbort === controller) {
+          speechAbort = null;
+        }
       };
-      audio.addEventListener("ended", release, { once: true });
-      audio.addEventListener("error", release, { once: true });
+      const finish = () => {
+        release();
+        finishSpeech(generation);
+      };
+
+      audio.addEventListener("ended", finish, { once: true });
+      audio.addEventListener("error", finish, { once: true });
       try {
         await audio.play();
       } catch (_error) {
+        // Keep the speech marked active; the browser voice takes over.
         release();
-        browserSpeak(text);
+        browserSpeak(text, generation);
       }
     })
     .catch(() => {
-      browserSpeak(text);
+      if (generation !== speechGeneration) {
+        return;
+      }
+      browserSpeak(text, generation);
     });
 }
 
@@ -783,7 +872,19 @@ function feedbackSpeech(result) {
 
 function speakFeedback() {
   if (lastFeedbackSpeech) {
-    speak(lastFeedbackSpeech);
+    speak(lastFeedbackSpeech, "feedback");
+  }
+}
+
+function toggleSpeech(sourceKey) {
+  if (speechActive && speechSource === sourceKey) {
+    stopSpeech();
+    return;
+  }
+  if (sourceKey === "challenge") {
+    speakChallenge();
+  } else if (sourceKey === "feedback") {
+    speakFeedback();
   }
 }
 
@@ -803,7 +904,7 @@ function challengeSpeech(drill) {
 
 function speakChallenge() {
   if (lastChallengeSpeech) {
-    speak(lastChallengeSpeech);
+    speak(lastChallengeSpeech, "challenge");
   }
 }
 
@@ -816,10 +917,10 @@ async function nextDrill() {
 ui.startButton.addEventListener("click", startDrill);
 ui.submitButton.addEventListener("click", submitAnswer);
 ui.micButton.addEventListener("click", () => handleVoiceClick("answer"));
-ui.replayChallenge.addEventListener("click", speakChallenge);
+ui.replayChallenge.addEventListener("click", () => toggleSpeech("challenge"));
 ui.itemMic.addEventListener("click", () => handleVoiceClick("item"));
 ui.addItemButton.addEventListener("click", addItem);
-ui.replayButton.addEventListener("click", speakFeedback);
+ui.replayButton.addEventListener("click", () => toggleSpeech("feedback"));
 ui.nextButton.addEventListener("click", nextDrill);
 ui.itemForm.addEventListener("submit", (event) => {
   event.preventDefault();

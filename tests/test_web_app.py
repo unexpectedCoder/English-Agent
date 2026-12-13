@@ -124,7 +124,7 @@ def test_app_js_speaks_challenge_with_replay(client):
 
     assert "function challengeSpeech(" in body
     assert "function speakChallenge(" in body
-    assert 'ui.replayChallenge.addEventListener("click", speakChallenge)' in body
+    assert 'ui.replayChallenge.addEventListener("click", () => toggleSpeech("challenge"))' in body
     assert not _CYRILLIC.search(body)
 
     speech_fn = body.split("function challengeSpeech(", 1)[1].split("\n}\n", 1)[0]
@@ -147,7 +147,7 @@ def test_app_js_speaks_feedback_with_replay(client):
     assert "function speakFeedback(" in body
     assert "OUTCOME_SPEECH" in body
     assert "MAX_SPEECH_CHARS = 1200" in body
-    assert 'ui.replayButton.addEventListener("click", speakFeedback)' in body
+    assert 'ui.replayButton.addEventListener("click", () => toggleSpeech("feedback"))' in body
     assert not _CYRILLIC.search(body)
 
     speech_fn = body.split("function feedbackSpeech(", 1)[1].split("\n}\n", 1)[0]
@@ -172,6 +172,22 @@ def test_app_js_auto_speaks_feedback_and_stops_it_when_leaving(client):
     start_drill = body.split("async function startDrill()", 1)[1].split("\n}\n", 1)[0]
     assert "stopSpeech()" in start_drill
 
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_cancels_stale_speech_and_toggles_stop(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "new AbortController()" in body
+    assert "signal: controller.signal" in body
+    assert "speechAbort.abort()" in body
+    assert "speechGeneration += 1" in body
+    assert "generation !== speechGeneration" in body
+    assert "URL.revokeObjectURL(speechUrl)" in body
+    assert "function toggleSpeech(" in body
+    assert "speechActive && speechSource === sourceKey" in body
+    assert 'button.textContent = playing ? "Stop" : idleLabel' in body
+    assert "utterance.onend = () => finishSpeech(generation)" in body
     assert not _CYRILLIC.search(body)
 
 

@@ -214,6 +214,12 @@ body {
   color: var(--failure);
 }
 
+.secondary.playing,
+.ghost.playing {
+  border-color: var(--failure);
+  color: var(--failure);
+}
+
 .ghost {
   align-self: flex-start;
   padding: 6px 12px;
