@@ -8,10 +8,12 @@ spaced-repetition state.
 import json
 from datetime import UTC, datetime
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -64,10 +66,18 @@ LlmDep = Annotated[LLMClient, Depends(get_llm_client)]
 
 Base.metadata.create_all(bind=engine)
 
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
 app = FastAPI(
     title="English Agent",
     version="0.3.0",
     description="Personal English learning memory and review API.",
+)
+
+app.mount(
+    "/app/static",
+    StaticFiles(directory=WEB_DIR / "static"),
+    name="app-static",
 )
 
 
@@ -232,6 +242,12 @@ async def root() -> dict[str, str]:
         "service": "english-agent",
         "message": "The service is running.",
     }
+
+
+@app.get("/app", include_in_schema=False)
+def learner_app() -> FileResponse:
+    """Serve the single-page learner UI for the one-thumb drill loop."""
+    return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
 
 @app.post(

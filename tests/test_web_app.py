@@ -1,0 +1,28 @@
+"""Tests for the single-page learner UI served at ``/app``."""
+
+import re
+
+import pytest
+
+_CYRILLIC = re.compile(r"[\u0400-\u04FF]")
+
+
+def test_app_page_is_served(client):
+    response = client.get("/app")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+
+    body = response.text
+    assert "English Practice" in body
+    assert "/app/static/app.js" in body
+    assert "/app/static/app.css" in body
+    assert not _CYRILLIC.search(body)
+
+
+@pytest.mark.parametrize("path", ["/app/static/app.js", "/app/static/app.css"])
+def test_static_assets_are_served_in_english(client, path):
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert not _CYRILLIC.search(response.text)
