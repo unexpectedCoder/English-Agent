@@ -2,13 +2,14 @@
 
 from datetime import timedelta
 
-from app.models import Drill, DrillStatus, utc_now
+from app.models import Drill, DrillStatus, LearningItem, LearningStage, utc_now
 from tests.factories import (
     TARGET,
     create_item,
     evaluation_json,
     generate_drill,
     parse_utc,
+    spontaneous_drill_json,
 )
 
 GOOD_RESPONSE = (
@@ -255,3 +256,68 @@ def test_listing_drills_filters_by_status_and_item(client, fake_llm):
     assert [entry["id"] for entry in by_item.json()] == [drill["id"]]
 
     assert client.get("/drills", params={"status": "failed"}).json() == []
+
+
+def _spontaneous_drill(client, fake_llm, db, *, stage_successes=0):
+    item = create_item(client)
+    row = db.get(LearningItem, item["id"])
+    row.stage = LearningStage.spontaneous
+    row.stage_successes = stage_successes
+    db.commit()
+
+    fake_llm.push(spontaneous_drill_json())
+    drill = client.post("/drills", json={}).json()
+    assert drill["target_usage_mode"] == "spontaneous"
+    return item, drill
+
+
+def test_spontaneous_absence_is_not_a_failure(client, fake_llm, db):
+    _, drill = _spontaneous_drill(client, fake_llm, db)
+    fake_llm.push(
+        evaluation_json(
+            overall_outcome="failure",
+            used=False,
+            correct=False,
+            appropriate=False,
+            feedback_to_user=(
+                "The target did not come up, so there is nothing to assess."
+            ),
+        )
+    )
+
+    body = _submit(client, drill).json()
+
+    assert body["attempt"]["outcome"] == "not_assessable"
+    assert body["evaluation"]["overall_outcome"] == "not_assessable"
+    assert body["evaluation"]["not_assessable_reason"]
+    assert body["item"]["failed_uses"] == 0
+    assert body["item"]["stage"] == "spontaneous"
+
+
+def test_spontaneous_success_advances_the_stage(client, fake_llm, db):
+    _, drill = _spontaneous_drill(client, fake_llm, db, stage_successes=1)
+    fake_llm.push(evaluation_json())
+
+    body = _submit(client, drill).json()
+
+    assert body["attempt"]["outcome"] == "success"
+    assert body["item"]["stage"] == "delayed"
+
+
+def test_item_stage_is_exposed_and_can_be_changed(client, fake_llm, db):
+    item = create_item(client)
+    assert item["stage"] == "guided"
+
+    row = db.get(LearningItem, item["id"])
+    row.stage_successes = 1
+    db.commit()
+
+    updated = client.patch(
+        f"/items/{item['id']}", json={"stage": "spontaneous"}
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["stage"] == "spontaneous"
+
+    db.expire_all()
+    assert db.get(LearningItem, item["id"]).stage_successes == 0

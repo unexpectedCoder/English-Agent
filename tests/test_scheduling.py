@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from app.models import AttemptOutcome, LearningStatus
+from app.models import AttemptOutcome, LearningStage, LearningStatus
 from app.services import (
     calculate_next_review,
     update_item_after_attempt,
@@ -32,12 +32,36 @@ def test_next_review_by_outcome(outcome, expected_days):
     assert abs(_days(review_at - utc_now()) - expected_days) < 0.01
 
 
-def test_strong_repeated_success_moves_review_far_out():
-    item = make_item(successful_uses=3)
+@pytest.mark.parametrize(
+    ("stage", "expected_days"),
+    [
+        (LearningStage.guided, 7),
+        (LearningStage.spontaneous, 10),
+        (LearningStage.delayed, 21),
+    ],
+)
+def test_success_interval_depends_on_stage(stage, expected_days):
+    item = make_item(stage=stage)
     review_at = calculate_next_review(
         item, AttemptOutcome.success, True, True, True
     )
-    assert abs(_days(review_at - utc_now()) - 21) < 0.01
+    assert abs(_days(review_at - utc_now()) - expected_days) < 0.01
+
+
+def test_advancement_does_not_lengthen_the_immediate_interval():
+    item = make_item(stage=LearningStage.guided, stage_successes=1)
+
+    update_item_after_attempt(
+        item=item,
+        outcome=AttemptOutcome.success,
+        used_target=True,
+        correct=True,
+        appropriate=True,
+        error_note=None,
+    )
+
+    assert item.stage == LearningStage.spontaneous
+    assert abs(_days(item.next_review_at - utc_now()) - 7) < 0.01
 
 
 def test_weak_success_keeps_seven_day_interval():

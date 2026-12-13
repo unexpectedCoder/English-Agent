@@ -15,6 +15,7 @@ def test_app_page_is_served(client):
 
     body = response.text
     assert "English Practice" in body
+    assert 'id="target-row"' in body
     assert "/app/static/app.js" in body
     assert "/app/static/app.css" in body
     assert not _CYRILLIC.search(body)

@@ -11,6 +11,7 @@ const ui = {
   drillPrompt: el("drill-prompt"),
   drillInstructions: el("drill-instructions"),
   drillTarget: el("drill-target"),
+  targetRow: el("target-row"),
   answer: el("answer"),
   submitButton: el("submit-button"),
   feedbackScreen: el("feedback-screen"),
@@ -103,7 +104,15 @@ async function startDrill() {
     currentDrillId = drill.id;
     ui.drillPrompt.textContent = drill.prompt_en || "";
     ui.drillInstructions.textContent = drill.instructions_en || "";
-    ui.drillTarget.textContent = drill.target_item ? drill.target_item.value : "";
+    if (drill.target_usage_mode === "spontaneous") {
+      ui.targetRow.hidden = true;
+      ui.drillTarget.textContent = "";
+    } else {
+      ui.targetRow.hidden = false;
+      ui.drillTarget.textContent = drill.target_item
+        ? drill.target_item.value
+        : "";
+    }
     ui.answer.value = "";
     showScreen("drill");
     ui.answer.focus();

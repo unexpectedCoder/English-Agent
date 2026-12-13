@@ -31,14 +31,20 @@ from app.llm.schemas import (
 )
 from app.models import (
     Attempt,
+    AttemptOutcome,
     Drill,
     DrillStatus,
     LearningItem,
     LearningItemType,
+    LearningStage,
     LearningStatus,
     TargetUsageMode,
 )
-from app.services import resolve_outcome, update_item_after_attempt
+from app.services import (
+    current_stage,
+    resolve_outcome,
+    update_item_after_attempt,
+)
 
 EXERCISE_ANSWER_WITH_TARGET = "answer_with_target"
 
@@ -159,7 +165,7 @@ def generate_drill(
     settings: Settings,
     item_id: int | None = None,
     exercise_type: str = EXERCISE_ANSWER_WITH_TARGET,
-    target_usage_mode: TargetUsageMode = TargetUsageMode.prompted,
+    target_usage_mode: str | TargetUsageMode = "auto",
     reuse_existing: bool = True,
 ) -> GenerationResult:
     """Select an item and generate (or reuse) one drill for it."""
@@ -167,17 +173,17 @@ def generate_drill(
         raise UnsupportedTargetError(
             "Only the 'answer_with_target' exercise type is available."
         )
-    if target_usage_mode != TargetUsageMode.prompted:
-        raise UnsupportedTargetError("Spontaneous drills are not generated yet.")
 
     item = select_target_item(db, item_id)
+    stage = current_stage(item)
+    mode = _resolve_usage_mode(target_usage_mode, stage)
 
     if reuse_existing:
         existing = _find_reusable_drill(
             db,
             item=item,
             exercise_type=exercise_type,
-            target_usage_mode=target_usage_mode,
+            target_usage_mode=mode,
         )
         if existing is not None:
             return GenerationResult(drill=existing, reused=True)
@@ -186,8 +192,9 @@ def generate_drill(
     system, user = build_generation_prompt(
         item=item,
         exercise_type=exercise_type,
-        target_usage_mode=target_usage_mode.value,
+        target_usage_mode=mode.value,
         recent_prompts=recent_prompts,
+        learning_stage=stage.value,
     )
 
     try:
@@ -200,7 +207,9 @@ def generate_drill(
             backoff_seconds=settings.llm_retry_backoff_seconds,
             temperature=GENERATION_TEMPERATURE,
             prompt_version=PROMPT_VERSION_GENERATION,
-            semantic_check=lambda payload: check_generated_drill(payload, item),
+            semantic_check=lambda payload: check_generated_drill(
+                payload, item, mode
+            ),
         )
     except LLMConfigError:
         raise
@@ -209,7 +218,7 @@ def generate_drill(
             db,
             item=item,
             exercise_type=exercise_type,
-            target_usage_mode=target_usage_mode,
+            target_usage_mode=mode,
             settings=settings,
             exc=exc,
         )
@@ -224,11 +233,12 @@ def generate_drill(
         prompt_en=payload.prompt_en,
         instructions_en=payload.instructions_en,
         target_item_id=item.id,
-        target_usage_mode=target_usage_mode,
+        target_usage_mode=mode,
         llm_context_json=json.dumps(
             {
                 "provider": "openai_compatible",
                 "stage": "generation",
+                "learning_stage": stage.value,
                 **result.metadata(prompt_version=PROMPT_VERSION_GENERATION),
                 "generator_temperature": GENERATION_TEMPERATURE,
                 "recent_prompts": recent_prompts,
@@ -345,7 +355,11 @@ def submit_response(
         appropriate=evaluation.target_usage.appropriate,
         llm_outcome=evaluation.overall_outcome,
     )
-    error_note = _top_grammar_error(evaluation)
+    error_note = (
+        None
+        if outcome == AttemptOutcome.not_assessable
+        else _top_grammar_error(evaluation)
+    )
 
     attempt = Attempt(
         item_id=item.id,
@@ -370,7 +384,19 @@ def submit_response(
     db.add(attempt)
     db.flush()
 
-    drill.evaluation_json = json.dumps(evaluation.model_dump(mode="json"))
+    stored_evaluation = evaluation.model_dump(mode="json")
+    # Keep the stored evaluation consistent with the server-derived outcome,
+    # including spontaneous answers that simply did not use the target.
+    stored_evaluation["overall_outcome"] = outcome.value
+    if outcome == AttemptOutcome.not_assessable:
+        if not stored_evaluation.get("not_assessable_reason"):
+            stored_evaluation["not_assessable_reason"] = (
+                _default_not_assessable_reason(drill)
+            )
+    else:
+        stored_evaluation["not_assessable_reason"] = None
+
+    drill.evaluation_json = json.dumps(stored_evaluation)
     drill.evaluation_raw_output = _truncate(result.raw_output)
     drill.attempt_id = attempt.id
     drill.status = DrillStatus.evaluated
@@ -405,6 +431,24 @@ def cancel_drill(*, db: Session, drill: Drill) -> Drill:
     db.commit()
     db.refresh(drill)
     return drill
+
+
+def _resolve_usage_mode(
+    requested: str | TargetUsageMode,
+    stage: LearningStage,
+) -> TargetUsageMode:
+    """Turn ``auto`` into the mode implied by the item's stage."""
+    raw = requested.value if isinstance(requested, TargetUsageMode) else requested
+    if raw == "auto":
+        if stage in (LearningStage.spontaneous, LearningStage.delayed):
+            return TargetUsageMode.spontaneous
+        return TargetUsageMode.prompted
+    try:
+        return TargetUsageMode(raw)
+    except ValueError:
+        raise UnsupportedTargetError(
+            "target_usage_mode must be 'auto', 'prompted' or 'spontaneous'."
+        )
 
 
 def _find_reusable_drill(
@@ -457,37 +501,52 @@ _CHECKED_MARKERS = (
 def check_generated_drill(
     payload: GeneratedDrillPayload,
     item: LearningItem,
+    mode: TargetUsageMode = TargetUsageMode.prompted,
 ) -> list[str]:
-    """Semantic checks that need the target item, not just the schema."""
+    """Semantic checks that need the target item and the drill mode.
+
+    Prompted drills must quote the target; spontaneous drills must never
+    reveal it, otherwise the learner cannot produce it unprompted.
+    """
     instructions = payload.instructions_en.lower()
+    combined = f"{payload.prompt_en}\n{payload.instructions_en}".lower()
     candidates = [item.value]
     if item.pattern:
         candidates.append(item.pattern)
 
+    present = [
+        candidate
+        for candidate in candidates
+        if candidate.strip() and candidate.strip().lower() in combined
+    ]
+
     problems: list[str] = []
 
-    if not any(
+    if mode == TargetUsageMode.spontaneous:
+        if present:
+            problems.append(
+                "For a spontaneous drill, neither prompt_en nor "
+                "instructions_en may mention the target item "
+                f"('{item.value}'); the learner must use it without a hint."
+            )
+    elif not any(
         candidate.strip() and candidate.strip().lower() in instructions
         for candidate in candidates
     ):
         problems.append(
-            (
-                "instructions_en must explicitly quote the target item "
-                f"('{item.value}') so the learner knows what to use."
-            )
+            "instructions_en must explicitly quote the target item "
+            f"('{item.value}') so the learner knows what to use."
         )
 
     marker = next(
-        (marker for marker in _CHECKED_MARKERS if marker in instructions),
+        (marker for marker in _CHECKED_MARKERS if marker in combined),
         None,
     )
     if marker is not None:
         problems.append(
-            (
-                "instructions_en must not contain a sample answer or an "
-                f"example hint ('{marker}'). Tell the learner what to use, "
-                "but do not show them how to say it."
-            )
+            "prompt_en and instructions_en must not contain a sample "
+            f"answer or an example hint ('{marker}'). Tell the learner "
+            "what to do, but do not show them how to say it."
         )
 
     return problems
@@ -505,6 +564,7 @@ def _persist_failed_generation(
     context = {
         "provider": "openai_compatible",
         "stage": "generation",
+        "learning_stage": current_stage(item).value,
         "model": settings.llm_model,
         "prompt_version": PROMPT_VERSION_GENERATION,
         "error_type": type(exc).__name__,
@@ -527,6 +587,12 @@ def _persist_failed_generation(
     db.add(drill)
     db.commit()
     db.refresh(drill)
+
+
+def _default_not_assessable_reason(drill: Drill) -> str:
+    if drill.target_usage_mode == TargetUsageMode.spontaneous:
+        return "The target did not appear in the answer."
+    return "The answer could not be assessed."
 
 
 def _top_grammar_error(evaluation: EvaluationPayload) -> str | None:

@@ -28,6 +28,7 @@ from app.drill_service import (
 )
 from app.llm.openai_compat import OpenAICompatibleClient
 from app.llm.protocol import LLMClient, LLMConfigError, LLMError
+from app.migrations import ensure_learning_item_stage
 from app.models import Attempt, Drill, DrillStatus, LearningItem, LearningStatus
 from app.schemas import (
     AttemptCreate,
@@ -65,6 +66,7 @@ def get_llm_client() -> LLMClient:
 LlmDep = Annotated[LLMClient, Depends(get_llm_client)]
 
 Base.metadata.create_all(bind=engine)
+ensure_learning_item_stage(engine)
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -140,6 +142,7 @@ def item_to_read(item: LearningItem) -> LearningItemRead:
         source=item.source,
         source_note=item.source_note,
         status=item.status,
+        stage=item.stage,
         strength=item.strength,
         successful_uses=item.successful_uses,
         failed_uses=item.failed_uses,
@@ -271,6 +274,8 @@ def create_item(
         source=payload.source,
         source_note=payload.source_note,
         status=LearningStatus.new,
+        stage=payload.stage,
+        stage_successes=0,
         next_review_at=utc_now(),
     )
 
@@ -350,6 +355,11 @@ def update_item(
 
     if "tags" in changes:
         item.tags_json = json.dumps(changes.pop("tags"))
+
+    new_stage = changes.pop("stage", None)
+    if new_stage is not None and new_stage != item.stage:
+        item.stage = new_stage
+        item.stage_successes = 0
 
     for field_name, value in changes.items():
         setattr(item, field_name, value)

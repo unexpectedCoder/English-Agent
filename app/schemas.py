@@ -13,6 +13,7 @@ from app.models import (
     AttemptOutcome,
     DrillStatus,
     LearningItemType,
+    LearningStage,
     LearningStatus,
     TargetUsageMode,
 )
@@ -22,6 +23,8 @@ class LearningItemCreate(BaseModel):
     """Payload for creating a new learning item."""
 
     item_type: LearningItemType
+
+    stage: LearningStage = LearningStage.guided
 
     value: str = Field(
         min_length=1,
@@ -55,6 +58,7 @@ class LearningItemUpdate(BaseModel):
     tags: list[str] | None = None
     source: str | None = Field(default=None, max_length=100)
     source_note: str | None = None
+    stage: LearningStage | None = None
     status: LearningStatus | None = None
 
 
@@ -78,6 +82,7 @@ class LearningItemRead(BaseModel):
     source_note: str | None
 
     status: LearningStatus
+    stage: LearningStage
     strength: float
     successful_uses: int
     failed_uses: int
@@ -139,7 +144,7 @@ class DrillCreate(BaseModel):
 
     item_id: int | None = None
     exercise_type: Literal["answer_with_target"] = "answer_with_target"
-    target_usage_mode: TargetUsageMode = TargetUsageMode.prompted
+    target_usage_mode: Literal["auto", "prompted", "spontaneous"] = "auto"
     reuse_existing: bool = True
 
 

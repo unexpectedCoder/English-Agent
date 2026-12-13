@@ -4,12 +4,15 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from app.models import Drill, DrillStatus, utc_now
+from app.llm.prompts import build_generation_prompt
+from app.models import Drill, DrillStatus, LearningItem, LearningStage, utc_now
 from tests.factories import (
     TARGET,
     create_item,
     drill_json,
     generate_drill,
+    make_item,
+    spontaneous_drill_json,
 )
 
 
@@ -190,3 +193,72 @@ def test_expired_drill_is_not_reused(client, fake_llm, db):
     assert second.status_code == 201
     assert second.json()["id"] != first["id"]
     assert len(fake_llm.calls) == 2
+
+
+def _advance_item(db, item, stage):
+    row = db.get(LearningItem, item["id"])
+    row.stage = stage
+    db.commit()
+
+
+def test_advanced_item_generates_a_spontaneous_drill(client, fake_llm, db):
+    item = create_item(client)
+    _advance_item(db, item, LearningStage.spontaneous)
+
+    fake_llm.push(spontaneous_drill_json())
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["target_usage_mode"] == "spontaneous"
+    assert TARGET.lower() not in body["prompt_en"].lower()
+    assert TARGET.lower() not in body["instructions_en"].lower()
+
+
+def test_explicit_prompted_mode_is_honored_for_advanced_item(
+    client, fake_llm, db
+):
+    item = create_item(client)
+    _advance_item(db, item, LearningStage.delayed)
+
+    fake_llm.push(drill_json())
+    response = client.post("/drills", json={"target_usage_mode": "prompted"})
+
+    assert response.status_code == 201
+    assert response.json()["target_usage_mode"] == "prompted"
+
+
+def test_spontaneous_target_leak_triggers_a_repair(client, fake_llm, db):
+    item = create_item(client)
+    _advance_item(db, item, LearningStage.spontaneous)
+
+    fake_llm.push(drill_json())  # names the target, invalid for spontaneous
+    fake_llm.push(spontaneous_drill_json())
+
+    response = client.post("/drills", json={})
+
+    assert response.status_code == 201, response.text
+    assert len(fake_llm.calls) == 2
+    assert "may mention the target" in fake_llm.calls[1]["user"]
+
+
+def test_spontaneous_generation_uses_the_spontaneous_system_prompt():
+    item = make_item()
+
+    spontaneous_system, _ = build_generation_prompt(
+        item=item,
+        exercise_type="answer_with_target",
+        target_usage_mode="spontaneous",
+        recent_prompts=[],
+        learning_stage="spontaneous",
+    )
+    prompted_system, _ = build_generation_prompt(
+        item=item,
+        exercise_type="answer_with_target",
+        target_usage_mode="prompted",
+        recent_prompts=[],
+        learning_stage="guided",
+    )
+
+    assert "This is a spontaneous drill" in spontaneous_system
+    assert "This is a spontaneous drill" not in prompted_system

@@ -41,6 +41,20 @@ class LearningStatus(str, enum.Enum):
     archived = "archived"
 
 
+class LearningStage(str, enum.Enum):
+    """Progression stage in the production-focused learning ladder.
+
+    The product works on stages three to five; new items start at
+    ``guided`` so the learner produces language from the first drill.
+    """
+
+    recognition = "recognition"
+    controlled = "controlled"
+    guided = "guided"
+    spontaneous = "spontaneous"
+    delayed = "delayed"
+
+
 class AttemptOutcome(str, enum.Enum):
     """How well the learner performed during a single practice attempt."""
 
@@ -114,6 +128,17 @@ class LearningItem(Base):
         nullable=False,
         default=LearningStatus.new,
         index=True,
+    )
+
+    stage: Mapped[LearningStage] = mapped_column(
+        Enum(LearningStage),
+        nullable=False,
+        default=LearningStage.guided,
+    )
+    stage_successes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
     )
 
     strength: Mapped[float] = mapped_column(

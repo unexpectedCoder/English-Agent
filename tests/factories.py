@@ -3,7 +3,13 @@
 import json
 from datetime import UTC, datetime
 
-from app.models import LearningItem, LearningItemType, LearningStatus, utc_now
+from app.models import (
+    LearningItem,
+    LearningItemType,
+    LearningStage,
+    LearningStatus,
+    utc_now,
+)
 
 TARGET = "to a certain extent"
 
@@ -37,6 +43,8 @@ def make_item(**overrides) -> LearningItem:
         "source": "manual",
         "source_note": None,
         "status": LearningStatus.new,
+        "stage": LearningStage.guided,
+        "stage_successes": 0,
         "strength": 0.0,
         "successful_uses": 0,
         "failed_uses": 0,
@@ -63,6 +71,16 @@ def drill_json(
             "instructions_en": instructions_en,
         }
     )
+
+
+def spontaneous_drill_json(
+    prompt_en: str = "Tell me about a decision you made recently.",
+    instructions_en: str = (
+        "Answer in two or three sentences in your own words."
+    ),
+) -> str:
+    """A drill that never names the target, as spontaneous mode requires."""
+    return drill_json(prompt_en=prompt_en, instructions_en=instructions_en)
 
 
 def evaluation_json(

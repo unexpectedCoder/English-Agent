@@ -3,19 +3,23 @@
 Version strings are stored with every drill so behaviour changes remain
 traceable. All learner-facing instructions to the model require English-only
 output and JSON-only replies.
+
+Two generation prompts exist: prompted drills name the target explicitly,
+while spontaneous drills must never reveal it. The stage (guided,
+spontaneous, delayed) is passed as context so tasks can adapt in difficulty.
 """
 
 import json
 
-from app.models import Drill, LearningItem
+from app.models import Drill, LearningItem, LearningStage
 
-PROMPT_VERSION_GENERATION = "drill-gen-v2"
-PROMPT_VERSION_EVALUATION = "drill-eval-v2"
+PROMPT_VERSION_GENERATION = "drill-gen-v3"
+PROMPT_VERSION_EVALUATION = "drill-eval-v3"
 
 GENERATION_TEMPERATURE = 0.7
 EVALUATION_TEMPERATURE = 0.1
 
-_GENERATION_SYSTEM = """\
+_GENERATION_SYSTEM_PROMPTED = """\
 You are the drill generator inside a personal English-learning agent.
 You write exactly one short production drill for one adult learner.
 
@@ -46,6 +50,32 @@ Return JSON only, with exactly these keys: exercise_type, prompt_en, instruction
 exercise_type must be "answer_with_target".
 """
 
+_GENERATION_SYSTEM_SPONTANEOUS = """\
+You are the drill generator inside a personal English-learning agent.
+You write exactly one short production drill for one adult learner.
+
+This is a spontaneous drill: the learner is NOT told which target item to use.
+
+Hard rules:
+- The learner must answer in English text in 60-180 seconds (two or three sentences).
+- prompt_en must be a natural, personally relevant question or small task (an opinion,
+  an experience, a plan, a comparison, a short scenario). It must not be a definition
+  request, a gap-fill, a translation task, or a request to reuse a stored example.
+- Never mention, quote, hint at, or paraphrase the target item anywhere in prompt_en
+  or instructions_en. The learner must have a fair chance to use it on their own.
+- instructions_en must tell the learner how to answer in general terms only. It must
+  not name the target and must not include an example sentence or a fill-in frame.
+- Never include a model answer or a phrase the learner could copy.
+- For the delayed stage, prefer broader, real-life questions that let the item
+  reappear naturally; keep the expected answer short.
+- Do not repeat the topics or wording listed in recent_prompts.
+- All learner-facing text must be written in English only.
+- Do not mention tests, algorithms, AI or language models.
+
+Return JSON only, with exactly these keys: exercise_type, prompt_en, instructions_en.
+exercise_type must be "answer_with_target".
+"""
+
 _EVALUATION_SYSTEM = """\
 You are the response evaluator inside a personal English-learning agent.
 You judge one short text answer to one drill. You are conservative and precise.
@@ -60,6 +90,13 @@ For the target item decide three things:
   structure must actually be present.
 - correct: the form, meaning and grammar of the target are accurate.
 - appropriate: the target fits the situation naturally and is not forced.
+
+Mode matters:
+- In prompted mode the learner was told to use the target. If it is absent, that is
+  a failure.
+- In spontaneous mode the learner was not told which item to use. If the target does
+  not appear naturally, return not_assessable with the reason "The target did not
+  appear in the answer." Do not treat that as a mistake.
 
 Outcome rules:
 - Use not_assessable when the response is too short to judge, off-topic, mostly not
@@ -91,7 +128,7 @@ grammar_errors, vocabulary_feedback, feedback_to_user, not_assessable_reason.
 _GENERATION_SCHEMA = {
     "exercise_type": "answer_with_target",
     "prompt_en": "string, the question or mini-task shown to the learner",
-    "instructions_en": "string, how to answer, quoting the target item",
+    "instructions_en": "string, how to answer (quoting the target only in prompted mode)",
 }
 
 _EVALUATION_SCHEMA = {
@@ -117,6 +154,13 @@ _EVALUATION_SCHEMA = {
 }
 
 
+def _stage_value(item: LearningItem) -> str:
+    stage = getattr(item, "stage", None)
+    if isinstance(stage, LearningStage):
+        return stage.value
+    return LearningStage.guided.value
+
+
 def item_snapshot(item: LearningItem) -> dict:
     """Compact, safe description of a learning item for the model."""
     try:
@@ -134,6 +178,7 @@ def item_snapshot(item: LearningItem) -> dict:
         "examples": examples,
         "tags": json.loads(item.tags_json) if item.tags_json else [],
         "last_error": item.last_error,
+        "stage": _stage_value(item),
         "strength": round(item.strength or 0.0, 2),
         "status": item.status.value,
         "successful_uses": item.successful_uses,
@@ -147,12 +192,19 @@ def build_generation_prompt(
     exercise_type: str,
     target_usage_mode: str,
     recent_prompts: list[str],
+    learning_stage: str | None = None,
 ) -> tuple[str, str]:
     """Return ``(system, user)`` messages for drill generation."""
+    system = (
+        _GENERATION_SYSTEM_SPONTANEOUS
+        if target_usage_mode == "spontaneous"
+        else _GENERATION_SYSTEM_PROMPTED
+    )
     payload = {
         "task": "generate_one_drill",
         "exercise_type": exercise_type,
         "target_usage_mode": target_usage_mode,
+        "learning_stage": learning_stage or _stage_value(item),
         "target_item": item_snapshot(item),
         "recent_prompts": recent_prompts,
         "output_schema": _GENERATION_SCHEMA,
@@ -161,7 +213,7 @@ def build_generation_prompt(
         "Generate one drill for the learner from this context. Return JSON only.\n\n"
         + json.dumps(payload, ensure_ascii=False)
     )
-    return _GENERATION_SYSTEM, user
+    return system, user
 
 
 def build_evaluation_prompt(
@@ -175,6 +227,7 @@ def build_evaluation_prompt(
         "task": "evaluate_response",
         "exercise_type": drill.exercise_type,
         "target_usage_mode": drill.target_usage_mode.value,
+        "learning_stage": _stage_value(item),
         "target_item": item_snapshot(item),
         "drill": {
             "prompt_en": drill.prompt_en,
