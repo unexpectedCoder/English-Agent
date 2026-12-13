@@ -261,6 +261,30 @@ def learner_report() -> FileResponse:
     return FileResponse(WEB_DIR / "report.html", media_type="text/html")
 
 
+@app.get("/app/manifest.webmanifest", include_in_schema=False)
+def learner_manifest() -> FileResponse:
+    """Serve the web app manifest with an explicit JSON media type."""
+    return FileResponse(
+        WEB_DIR / "manifest.webmanifest",
+        media_type="application/manifest+json",
+    )
+
+
+@app.get("/sw.js", include_in_schema=False)
+def learner_service_worker() -> FileResponse:
+    """Serve the service worker from the origin root.
+
+    A root scope (``/``) controls the app shell at ``/app`` (which has no
+    trailing slash) and also intercepts the root API reads, so the offline
+    fallbacks apply everywhere. A narrower ``/app/`` scope would not match
+    the bare ``/app`` URL.
+    """
+    return FileResponse(
+        WEB_DIR / "sw.js",
+        media_type="application/javascript",
+    )
+
+
 @app.get("/reports/weekly", response_model=WeeklyReportRead)
 def weekly_report(
     db: DbDep,

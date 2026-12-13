@@ -37,7 +37,13 @@ def test_report_page_is_served(client):
 
 @pytest.mark.parametrize(
     "path",
-    ["/app/static/app.js", "/app/static/app.css", "/app/static/report.js"],
+    [
+        "/app/static/app.js",
+        "/app/static/app.css",
+        "/app/static/report.js",
+        "/sw.js",
+        "/app/manifest.webmanifest",
+    ],
 )
 def test_static_assets_are_served_in_english(client, path):
     response = client.get(path)

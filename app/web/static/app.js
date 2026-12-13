@@ -117,7 +117,9 @@ async function startDrill() {
     showScreen("drill");
     ui.answer.focus();
   } catch (error) {
-    if (error.status === 404) {
+    if (!navigator.onLine) {
+      setStatus("You appear to be offline. Reconnect and try again.");
+    } else if (error.status === 404) {
       showScreen("start");
       ui.startNote.textContent = "Nothing is due right now. Come back later.";
       ui.startNote.hidden = false;
@@ -149,7 +151,9 @@ async function submitAnswer() {
     renderFeedback(result);
     showScreen("feedback");
   } catch (error) {
-    if (error.status === 422) {
+    if (!navigator.onLine) {
+      setStatus("You appear to be offline. Reconnect and try again.");
+    } else if (error.status === 422) {
       setStatus("The answer is too short to assess. Use at least two sentences.");
     } else if (error.status === 409) {
       setStatus("This drill can no longer be answered. Start a new one.");
@@ -212,5 +216,45 @@ ui.answer.addEventListener("keydown", (event) => {
     submitAnswer();
   }
 });
+
+function updateConnectivityStatus() {
+  if (navigator.onLine) {
+    setStatus("");
+  } else {
+    setStatus(
+      "You are offline. The app still opens, but new drills need a connection.",
+    );
+  }
+}
+
+window.addEventListener("online", updateConnectivityStatus);
+window.addEventListener("offline", updateConnectivityStatus);
+
+async function registerServiceWorker() {
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) {
+    return;
+  }
+
+  try {
+    // Drop any older scoped registrations (for example a previous /app
+    // scope) so the root-scoped worker takes over cleanly.
+    const existing = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(
+      existing
+        .filter((registration) => new URL(registration.scope).pathname !== "/")
+        .map((registration) => registration.unregister()),
+    );
+
+    const registration = await navigator.serviceWorker.register("/sw.js", {
+      scope: "/",
+      updateViaCache: "none",
+    });
+    console.info("Service worker active with scope:", registration.scope);
+  } catch (error) {
+    console.warn("Service worker registration failed:", error);
+  }
+}
+
+window.addEventListener("load", registerServiceWorker);
 
 refreshDue();

@@ -3,38 +3,20 @@
 }
 
 :root {
-  color-scheme: light dark;
-  --bg: #f4f5f7;
-  --panel: #ffffff;
-  --text: #1b1f24;
-  --muted: #5f6672;
-  --accent: #2f6fed;
+  color-scheme: dark;
+  --bg: #1e1f22;
+  --panel: #2b2d30;
+  --text: #bcbec4;
+  --muted: #8a8f98;
+  --accent: #3574f0;
   --accent-text: #ffffff;
-  --border: #dfe3e9;
-  --notice: #fdf3e6;
-  --notice-border: #f0c99a;
-  --success: #1f8f4e;
-  --partial: #a86b00;
-  --failure: #b3261e;
-  --neutral: #5f6672;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1115;
-    --panel: #171a21;
-    --text: #e8eaed;
-    --muted: #9aa0a6;
-    --accent: #6ea8fe;
-    --accent-text: #08111f;
-    --border: #2a2f3a;
-    --notice: #2a2418;
-    --notice-border: #5c4a24;
-    --success: #5fd08a;
-    --partial: #e0a63b;
-    --failure: #ff6b63;
-    --neutral: #9aa0a6;
-  }
+  --border: #393b40;
+  --notice: #232f47;
+  --notice-border: #3f5f9e;
+  --success: #6aab73;
+  --partial: #d6a15a;
+  --failure: #f75464;
+  --neutral: #8a8f98;
 }
 
 html,
