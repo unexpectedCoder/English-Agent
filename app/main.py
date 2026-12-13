@@ -394,6 +394,12 @@ def learner_report() -> FileResponse:
     return FileResponse(WEB_DIR / "report.html", media_type="text/html")
 
 
+@app.get("/app/items", include_in_schema=False)
+def learner_items() -> FileResponse:
+    """Serve the optional word-list and editing page."""
+    return FileResponse(WEB_DIR / "items.html", media_type="text/html")
+
+
 @app.get("/app/manifest.webmanifest", include_in_schema=False)
 def learner_manifest() -> FileResponse:
     """Serve the web app manifest with an explicit JSON media type."""
@@ -595,6 +601,15 @@ def update_item(
         raise HTTPException(status_code=404, detail="Learning item not found.")
 
     changes = payload.model_dump(exclude_unset=True)
+
+    if "value" in changes:
+        new_value = changes["value"]
+        if new_value is None or not new_value.strip():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Item text cannot be empty.",
+            )
+        changes["value"] = new_value.strip()
 
     if "examples" in changes:
         item.examples_json = json.dumps(changes.pop("examples"))

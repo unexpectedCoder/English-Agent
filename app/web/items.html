@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1e1f22" />
+    <title>My words</title>
+    <link rel="stylesheet" href="/app/static/app.css?v=3" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <h1>My words</h1>
+        <a class="link" href="/app">Back to practice</a>
+      </header>
+
+      <section class="screen">
+        <form id="item-search-form" class="item-search" novalidate>
+          <label class="field">
+            <span class="field-label">Search your words</span>
+            <input
+              id="item-search"
+              class="item-input"
+              type="search"
+              placeholder="Search by word, meaning, or note"
+              autocomplete="off"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">Status</span>
+            <select id="item-status-filter" class="item-input">
+              <option value="">All statuses</option>
+              <option value="new">New</option>
+              <option value="learning">Learning</option>
+              <option value="maintained">Maintained</option>
+              <option value="archived">Archived</option>
+            </select>
+          </label>
+        </form>
+        <p id="items-count" class="item-meta" hidden></p>
+      </section>
+
+      <section id="items-list" class="item-list" aria-live="polite"></section>
+
+      <p id="items-empty" class="note" hidden></p>
+
+      <button
+        id="load-more-button"
+        class="secondary load-more"
+        type="button"
+        hidden
+      >
+        Load more
+      </button>
+
+      <p id="status" class="status" role="status" hidden></p>
+    </main>
+
+    <script src="/app/static/items.js?v=3"></script>
+  </body>
+</html>

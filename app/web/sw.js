@@ -2,16 +2,18 @@
 
 // Bump the version suffix whenever the app shell changes so clients pick up
 // the new assets and the old cache is deleted on activate.
-const CACHE = "english-agent-shell-v11";
+const CACHE = "english-agent-shell-v12";
 
-// The offline shell. The report page is included so its layout still loads
-// without a connection (the report data itself still needs the API).
+// The offline shell. The report and items pages are included so their layout
+// still loads without a connection (their data still needs the API).
 const PRECACHE = [
   "/app",
   "/app/report",
+  "/app/items",
   "/app/static/app.css",
   "/app/static/app.js",
   "/app/static/report.js",
+  "/app/static/items.js",
   "/app/manifest.webmanifest",
   "/app/static/icons/icon-192.png",
   "/app/static/icons/icon-512.png",
@@ -78,7 +80,12 @@ async function networkFirst(request) {
 
 async function navigationFallback(request) {
   const url = new URL(request.url);
-  const target = url.pathname.startsWith("/app/report") ? "/app/report" : "/app";
+  let target = "/app";
+  if (url.pathname.startsWith("/app/report")) {
+    target = "/app/report";
+  } else if (url.pathname.startsWith("/app/items")) {
+    target = "/app/items";
+  }
 
   try {
     return await fetch(request);

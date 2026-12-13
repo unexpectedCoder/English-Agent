@@ -19,6 +19,8 @@ def test_app_page_is_served(client):
     assert "/app/static/app.js" in body
     assert "/app/static/app.css" in body
     assert "/app/report" in body
+    assert "/app/items" in body
+    assert "My words" in body
     assert not _CYRILLIC.search(body)
 
 
@@ -191,6 +193,46 @@ def test_app_js_cancels_stale_speech_and_toggles_stop(client):
     assert not _CYRILLIC.search(body)
 
 
+def test_items_page_is_served(client):
+    response = client.get("/app/items")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+
+    body = response.text
+    assert "<title>My words</title>" in body
+    assert "<h1>My words</h1>" in body
+    assert 'id="item-search"' in body
+    assert 'id="item-status-filter"' in body
+    assert 'id="items-list"' in body
+    assert 'id="load-more-button"' in body
+    assert "/app/static/items.js" in body
+    assert "/app/static/app.css" in body
+    assert 'href="/app"' in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_items_js_edits_and_deletes_items(client):
+    body = client.get("/app/static/items.js").text
+
+    assert "/items?" in body
+    assert "async function loadItems(" in body
+    assert "async function saveItem(" in body
+    assert "async function deleteItem(" in body
+    assert '"PATCH"' in body
+    assert '"DELETE"' in body
+    assert "window.confirm(" in body
+    assert "This also removes its practice history." in body
+    assert "innerHTML" not in body
+    assert not _CYRILLIC.search(body)
+
+    delete = body.split("async function deleteItem(", 1)[1].split(
+        "\n}\n", 1
+    )[0]
+    assert "window.confirm(" in delete
+    assert "method: \"DELETE\"" in delete
+
+
 def test_report_page_is_served(client):
     response = client.get("/app/report")
 
@@ -210,6 +252,7 @@ def test_report_page_is_served(client):
         "/app/static/app.js",
         "/app/static/app.css",
         "/app/static/report.js",
+        "/app/static/items.js",
         "/sw.js",
         "/app/manifest.webmanifest",
     ],
