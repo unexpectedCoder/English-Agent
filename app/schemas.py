@@ -233,3 +233,58 @@ class DrillResultRead(BaseModel):
     evaluation: DrillEvaluationRead
     attempt: AttemptRead
     item: LearningItemRead
+
+
+class WeeklyPeriodRead(BaseModel):
+    """Half-open UTC window covered by a weekly report."""
+
+    start: datetime
+    end: datetime
+    timezone: str = "UTC"
+
+
+class WeeklyAttemptCountsRead(BaseModel):
+    """Attempt totals for the week, broken down by outcome."""
+
+    total: int
+    success: int
+    partial_success: int
+    failure: int
+    not_assessable: int
+
+
+class WeeklyErrorPatternRead(BaseModel):
+    """A repeated correction, counted across the week's attempts."""
+
+    original: str
+    correction: str
+    count: int
+
+
+class WeeklyAttentionItemRead(BaseModel):
+    """A learning item that needs attention based on recent history."""
+
+    item_id: int
+    value: str
+    stage: LearningStage
+    failures_in_window: int
+    failed_uses: int
+    last_error: str | None
+
+
+class WeeklyReportRead(BaseModel):
+    """Deterministic, read-only summary of one week of practice.
+
+    ``success_rate`` is successes divided by assessable attempts
+    (success + partial_success + failure). ``not_assessable`` attempts are
+    excluded from the denominator; when there are none the rate is ``null``.
+    """
+
+    period: WeeklyPeriodRead
+    attempts: WeeklyAttemptCountsRead
+    success_rate: float | None
+    items_reviewed: int
+    items_by_stage: dict[str, int]
+    error_patterns: list[WeeklyErrorPatternRead]
+    items_needing_attention: list[WeeklyAttentionItemRead]
+    message: str

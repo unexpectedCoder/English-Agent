@@ -6,7 +6,7 @@ spaced-repetition state.
 """
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
@@ -30,6 +30,7 @@ from app.llm.openai_compat import OpenAICompatibleClient
 from app.llm.protocol import LLMClient, LLMConfigError, LLMError
 from app.migrations import ensure_learning_item_stage
 from app.models import Attempt, Drill, DrillStatus, LearningItem, LearningStatus
+from app.reports import build_weekly_report, default_week_start
 from app.schemas import (
     AttemptCreate,
     AttemptRead,
@@ -46,6 +47,7 @@ from app.schemas import (
     LearningItemRead,
     LearningItemUpdate,
     TodayResponse,
+    WeeklyReportRead,
 )
 from app.services import update_item_after_attempt
 
@@ -251,6 +253,35 @@ async def root() -> dict[str, str]:
 def learner_app() -> FileResponse:
     """Serve the single-page learner UI for the one-thumb drill loop."""
     return FileResponse(WEB_DIR / "index.html", media_type="text/html")
+
+
+@app.get("/app/report", include_in_schema=False)
+def learner_report() -> FileResponse:
+    """Serve the read-only weekly report page."""
+    return FileResponse(WEB_DIR / "report.html", media_type="text/html")
+
+
+@app.get("/reports/weekly", response_model=WeeklyReportRead)
+def weekly_report(
+    db: DbDep,
+    week_start: date | None = Query(default=None),
+) -> WeeklyReportRead:
+    """Summarize one week of attempt history, aggregated on read.
+
+    ``week_start`` must be an ISO Monday; it defaults to the most recent
+    completed ISO week. The window is ``[start, start + 7 days)`` in UTC.
+    """
+    if week_start is None:
+        resolved = default_week_start()
+    elif week_start.weekday() != 0:
+        raise HTTPException(
+            status_code=422,
+            detail="week_start must be a Monday.",
+        )
+    else:
+        resolved = week_start
+
+    return build_weekly_report(db, resolved)
 
 
 @app.post(

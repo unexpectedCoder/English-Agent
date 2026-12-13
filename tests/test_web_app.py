@@ -18,10 +18,27 @@ def test_app_page_is_served(client):
     assert 'id="target-row"' in body
     assert "/app/static/app.js" in body
     assert "/app/static/app.css" in body
+    assert "/app/report" in body
     assert not _CYRILLIC.search(body)
 
 
-@pytest.mark.parametrize("path", ["/app/static/app.js", "/app/static/app.css"])
+def test_report_page_is_served(client):
+    response = client.get("/app/report")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+
+    body = response.text
+    assert "Weekly report" in body
+    assert "/app/static/report.js" in body
+    assert "/app/static/app.css" in body
+    assert not _CYRILLIC.search(body)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/app/static/app.js", "/app/static/app.css", "/app/static/report.js"],
+)
 def test_static_assets_are_served_in_english(client, path):
     response = client.get(path)
 

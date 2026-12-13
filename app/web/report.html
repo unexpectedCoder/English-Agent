@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>Weekly report</title>
+    <link rel="stylesheet" href="/app/static/app.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <h1>Weekly report</h1>
+        <a class="link" href="/app">Back to practice</a>
+      </header>
+
+      <section class="screen">
+        <p id="report-period" class="eyebrow"></p>
+        <p id="report-message" class="lead"></p>
+        <dl id="report-summary" class="summary"></dl>
+      </section>
+
+      <section class="screen">
+        <p class="eyebrow">By stage</p>
+        <dl id="report-stages" class="summary"></dl>
+      </section>
+
+      <section class="screen">
+        <p class="eyebrow">Error patterns</p>
+        <ul id="report-errors" class="corrections"></ul>
+        <p id="report-errors-empty" class="note" hidden>
+          No recurring errors this week.
+        </p>
+      </section>
+
+      <section class="screen">
+        <p class="eyebrow">Needs attention</p>
+        <ul id="report-attention" class="corrections"></ul>
+        <p id="report-attention-empty" class="note" hidden>
+          Nothing stands out this week.
+        </p>
+      </section>
+
+      <p id="status" class="status" role="status" hidden></p>
+    </main>
+
+    <script src="/app/static/report.js"></script>
+  </body>
+</html>

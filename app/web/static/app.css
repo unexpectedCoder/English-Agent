@@ -76,6 +76,17 @@ body {
   letter-spacing: 0.01em;
 }
 
+.link {
+  color: var(--accent);
+  font-size: 0.9rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
 .badge {
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -216,4 +227,21 @@ body {
   background: var(--notice);
   color: var(--text);
   font-size: 0.95rem;
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.summary dt {
+  color: var(--muted);
+}
+
+.summary dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
 }
