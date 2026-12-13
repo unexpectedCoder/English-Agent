@@ -283,6 +283,9 @@ def test_report_page_is_served(client):
 
     body = response.text
     assert "Weekly report" in body
+    assert "report-items" in body
+    assert "report-trend" in body
+    assert "report-due" in body
     assert "/app/static/report.js" in body
     assert "/app/static/app.css" in body
     assert not _CYRILLIC.search(body)

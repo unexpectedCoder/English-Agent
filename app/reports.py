@@ -26,14 +26,19 @@ from app.models import (
 from app.schemas import (
     WeeklyAttemptCountsRead,
     WeeklyAttentionItemRead,
+    WeeklyDueForecastRead,
     WeeklyErrorPatternRead,
+    WeeklyItemActivityRead,
     WeeklyPeriodRead,
     WeeklyReportRead,
+    WeeklyTrendPointRead,
 )
 from app.services import current_stage
 
 MAX_ERROR_PATTERNS = 10
 MAX_ATTENTION_ITEMS = 10
+MAX_ITEM_ACTIVITY = 20
+TREND_WEEKS = 4
 
 _STAGE_ORDER = (
     LearningStage.recognition,
@@ -111,6 +116,9 @@ def build_weekly_report(db: Session, week_start: date) -> WeeklyReportRead:
 
     error_patterns = _aggregate_error_patterns(db, attempts)
     attention = _items_needing_attention(db, attempts)
+    item_activity = _item_activity(reviewed_items, attempts)
+    trend = _four_week_trend(db, week_start)
+    due_forecast = _next_week_due_forecast(db, week_start)
 
     return WeeklyReportRead(
         period=WeeklyPeriodRead(start=start, end=end, timezone="UTC"),
@@ -124,10 +132,122 @@ def build_weekly_report(db: Session, week_start: date) -> WeeklyReportRead:
         success_rate=success_rate,
         items_reviewed=len(item_ids),
         items_by_stage=items_by_stage,
+        item_activity=item_activity,
+        trend=trend,
+        due_forecast=due_forecast,
         error_patterns=error_patterns,
         items_needing_attention=attention,
         message=_summary_message(total, len(item_ids)),
     )
+
+
+def _item_activity(
+    reviewed_items: list[LearningItem],
+    attempts: list[Attempt],
+) -> list[WeeklyItemActivityRead]:
+    """Break the week's attempts down by item, most practised first."""
+    items_by_id = {item.id: item for item in reviewed_items}
+    counts: dict[int, Counter[AttemptOutcome]] = {}
+    for attempt in attempts:
+        if attempt.item_id not in items_by_id:
+            continue
+        counts.setdefault(attempt.item_id, Counter())[attempt.outcome] += 1
+
+    entries = []
+    for item_id, item_counts in counts.items():
+        item = items_by_id[item_id]
+        entries.append(
+            WeeklyItemActivityRead(
+                item_id=item_id,
+                value=item.value,
+                stage=current_stage(item),
+                attempts=sum(item_counts.values()),
+                success=item_counts[AttemptOutcome.success],
+                partial_success=item_counts[AttemptOutcome.partial_success],
+                failure=item_counts[AttemptOutcome.failure],
+                not_assessable=item_counts[AttemptOutcome.not_assessable],
+            )
+        )
+
+    entries.sort(
+        key=lambda entry: (-entry.attempts, entry.value.lower(), entry.item_id)
+    )
+    return entries[:MAX_ITEM_ACTIVITY]
+
+
+def _four_week_trend(db: Session, week_start: date) -> list[WeeklyTrendPointRead]:
+    """Return the selected week and the three before it, oldest first."""
+    first_start, _ = week_bounds(
+        week_start - timedelta(weeks=TREND_WEEKS - 1)
+    )
+    _, end = week_bounds(week_start)
+
+    attempts = list(
+        db.scalars(
+            select(Attempt).where(
+                Attempt.created_at >= first_start,
+                Attempt.created_at < end,
+            )
+        ).all()
+    )
+
+    totals = [0] * TREND_WEEKS
+    successes = [0] * TREND_WEEKS
+    assessable = [0] * TREND_WEEKS
+    item_ids: list[set[int]] = [set() for _ in range(TREND_WEEKS)]
+
+    for attempt in attempts:
+        created = attempt.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        index = (created - first_start).days // 7
+        index = min(max(index, 0), TREND_WEEKS - 1)
+
+        totals[index] += 1
+        item_ids[index].add(attempt.item_id)
+        if attempt.outcome == AttemptOutcome.success:
+            successes[index] += 1
+        if attempt.outcome != AttemptOutcome.not_assessable:
+            assessable[index] += 1
+
+    return [
+        WeeklyTrendPointRead(
+            period_start=first_start + timedelta(weeks=index),
+            attempts=totals[index],
+            success_rate=(
+                round(successes[index] / assessable[index], 4)
+                if assessable[index]
+                else None
+            ),
+            items_reviewed=len(item_ids[index]),
+        )
+        for index in range(TREND_WEEKS)
+    ]
+
+
+def _next_week_due_forecast(
+    db: Session,
+    week_start: date,
+) -> WeeklyDueForecastRead:
+    """Count non-archived items due in the week after the reported one."""
+    _, end = week_bounds(week_start)
+    next_end = end + timedelta(days=7)
+
+    items = list(
+        db.scalars(
+            select(LearningItem).where(
+                LearningItem.status != LearningStatus.archived,
+                LearningItem.next_review_at >= end,
+                LearningItem.next_review_at < next_end,
+            )
+        ).all()
+    )
+
+    by_stage = {stage.value: 0 for stage in _STAGE_ORDER}
+    for item in items:
+        by_stage[current_stage(item).value] += 1
+
+    return WeeklyDueForecastRead(total=len(items), by_stage=by_stage)
 
 
 def _aggregate_error_patterns(

@@ -29,13 +29,17 @@ def _add_item(
     stage=LearningStage.guided,
     failed_uses=0,
     status=LearningStatus.learning,
+    next_review_at=None,
 ):
-    item = make_item(
-        value=value,
-        stage=stage,
-        failed_uses=failed_uses,
-        status=status,
-    )
+    overrides = {
+        "value": value,
+        "stage": stage,
+        "failed_uses": failed_uses,
+        "status": status,
+    }
+    if next_review_at is not None:
+        overrides["next_review_at"] = next_review_at
+    item = make_item(**overrides)
     db.add(item)
     db.flush()
     return item
@@ -331,6 +335,130 @@ def test_items_needing_attention_is_capped(client, db):
     assert len(body["items_needing_attention"]) == 10
 
 
+def test_item_activity_counts_attempts_per_item(client, db):
+    first = _add_item(db, value="to a certain extent")
+    second = _add_item(db, value="on the whole")
+
+    outcomes = [
+        AttemptOutcome.success,
+        AttemptOutcome.success,
+        AttemptOutcome.failure,
+        AttemptOutcome.partial_success,
+    ]
+    for index, outcome in enumerate(outcomes):
+        _add_attempt(
+            db,
+            first,
+            outcome=outcome,
+            created_at=START + timedelta(minutes=index),
+        )
+    _add_attempt(db, second, created_at=START + timedelta(hours=2))
+    db.commit()
+
+    body = client.get("/reports/weekly", params={"week_start": "2026-11-30"}).json()
+
+    activity = body["item_activity"]
+    assert len(activity) == 2
+    assert activity[0]["item_id"] == first.id
+    assert activity[0]["value"] == "to a certain extent"
+    assert activity[0]["stage"] == "guided"
+    assert activity[0]["attempts"] == 4
+    assert activity[0]["success"] == 2
+    assert activity[0]["partial_success"] == 1
+    assert activity[0]["failure"] == 1
+    assert activity[0]["not_assessable"] == 0
+    assert activity[1]["item_id"] == second.id
+    assert activity[1]["attempts"] == 1
+
+
+def test_item_activity_is_capped(client, db):
+    for index in range(22):
+        item = _add_item(db, value=f"item {index}")
+        _add_attempt(db, item, created_at=START + timedelta(minutes=index))
+    db.commit()
+
+    body = client.get("/reports/weekly", params={"week_start": "2026-11-30"}).json()
+
+    assert len(body["item_activity"]) == 20
+
+
+def test_trend_covers_four_weeks_ending_at_selected_week(client, db):
+    item = _add_item(db)
+    _add_attempt(db, item, created_at=START)
+    _add_attempt(
+        db,
+        item,
+        outcome=AttemptOutcome.failure,
+        created_at=START - timedelta(days=7),
+    )
+    _add_attempt(
+        db,
+        item,
+        outcome=AttemptOutcome.not_assessable,
+        created_at=START - timedelta(days=14),
+    )
+    db.commit()
+
+    body = client.get("/reports/weekly", params={"week_start": "2026-11-30"}).json()
+
+    trend = body["trend"]
+    assert [point["period_start"][:10] for point in trend] == [
+        "2026-11-09",
+        "2026-11-16",
+        "2026-11-23",
+        "2026-11-30",
+    ]
+
+    oldest, unassessable, failing, selected = trend
+    assert oldest["attempts"] == 0
+    assert oldest["success_rate"] is None
+    assert oldest["items_reviewed"] == 0
+
+    assert unassessable["attempts"] == 1
+    assert unassessable["success_rate"] is None  # only a not_assessable attempt
+    assert unassessable["items_reviewed"] == 1
+
+    assert failing["attempts"] == 1
+    assert failing["success_rate"] == 0.0
+    assert failing["items_reviewed"] == 1
+
+    assert selected["attempts"] == 1
+    assert selected["success_rate"] == 1.0
+    assert selected["items_reviewed"] == 1
+
+
+def test_due_forecast_counts_next_week_and_excludes_archived(client, db):
+    due_start = _add_item(db, value="due at the boundary", next_review_at=END)
+    due_mid = _add_item(
+        db,
+        value="due mid week",
+        stage=LearningStage.spontaneous,
+        next_review_at=END + timedelta(days=3),
+    )
+    _add_item(db, value="already due", next_review_at=START)
+    _add_item(db, value="due later", next_review_at=END + timedelta(days=8))
+    _add_item(
+        db,
+        value="archived but due",
+        status=LearningStatus.archived,
+        next_review_at=END + timedelta(days=2),
+    )
+    db.commit()
+
+    body = client.get("/reports/weekly", params={"week_start": "2026-11-30"}).json()
+
+    forecast = body["due_forecast"]
+    assert forecast["total"] == 2
+    assert forecast["by_stage"] == {
+        "recognition": 0,
+        "controlled": 0,
+        "guided": 1,
+        "spontaneous": 1,
+        "delayed": 0,
+    }
+    assert due_start.id and due_mid.id  # named for readability
+
+
 def test_empty_week_returns_zeros_and_message(client, db):
     body = client.get(
         "/reports/weekly", params={"week_start": "2020-01-06"}
@@ -345,6 +473,18 @@ def test_empty_week_returns_zeros_and_message(client, db):
     }
     assert body["success_rate"] is None
     assert body["items_reviewed"] == 0
+    assert body["item_activity"] == []
+    assert [point["attempts"] for point in body["trend"]] == [0, 0, 0, 0]
+    assert body["due_forecast"] == {
+        "total": 0,
+        "by_stage": {
+            "recognition": 0,
+            "controlled": 0,
+            "guided": 0,
+            "spontaneous": 0,
+            "delayed": 0,
+        },
+    }
     assert body["error_patterns"] == []
     assert body["items_needing_attention"] == []
     assert body["message"] == "No practice attempts were recorded this week."

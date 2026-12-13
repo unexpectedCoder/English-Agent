@@ -299,12 +299,43 @@ class WeeklyAttentionItemRead(BaseModel):
     last_error: str | None
 
 
+class WeeklyItemActivityRead(BaseModel):
+    """Attempt breakdown for one item reviewed during the week."""
+
+    item_id: int
+    value: str
+    stage: LearningStage
+    attempts: int
+    success: int
+    partial_success: int
+    failure: int
+    not_assessable: int
+
+
+class WeeklyTrendPointRead(BaseModel):
+    """One completed week inside the trailing four-week trend."""
+
+    period_start: datetime
+    attempts: int
+    success_rate: float | None
+    items_reviewed: int
+
+
+class WeeklyDueForecastRead(BaseModel):
+    """Non-archived items scheduled to fall due in the following week."""
+
+    total: int
+    by_stage: dict[str, int]
+
+
 class WeeklyReportRead(BaseModel):
     """Deterministic, read-only summary of one week of practice.
 
     ``success_rate`` is successes divided by assessable attempts
     (success + partial_success + failure). ``not_assessable`` attempts are
     excluded from the denominator; when there are none the rate is ``null``.
+    ``trend`` lists four completed weeks ending at the reported week, oldest
+    first. ``due_forecast`` only counts items, it never changes scheduling.
     """
 
     period: WeeklyPeriodRead
@@ -312,6 +343,9 @@ class WeeklyReportRead(BaseModel):
     success_rate: float | None
     items_reviewed: int
     items_by_stage: dict[str, int]
+    item_activity: list[WeeklyItemActivityRead]
+    trend: list[WeeklyTrendPointRead]
+    due_forecast: WeeklyDueForecastRead
     error_patterns: list[WeeklyErrorPatternRead]
     items_needing_attention: list[WeeklyAttentionItemRead]
     message: str

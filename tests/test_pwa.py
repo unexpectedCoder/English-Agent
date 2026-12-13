@@ -57,7 +57,7 @@ def test_service_worker_is_served_as_javascript(client):
 def test_service_worker_precaches_the_items_page(client):
     body = client.get("/sw.js").text
 
-    assert "english-agent-shell-v13" in body
+    assert "english-agent-shell-v14" in body
     assert '"/app/items"' in body
     assert '"/app/static/items.js"' in body
     assert 'url.pathname.startsWith("/app/items")' in body
