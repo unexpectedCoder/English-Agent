@@ -1,0 +1,18 @@
+services:
+  app:
+    build:
+      context: .
+    container_name: english-agent-app
+    restart: unless-stopped
+
+    # Only the local machine can access the container directly.
+    # External access is provided by Tailscale Serve.
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    volumes:
+      - ./data:/data
+
+    environment:
+      APP_ENV: production
+      DATABASE_URL: sqlite:////data/english-agent.db
