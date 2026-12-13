@@ -75,6 +75,22 @@ def test_explicit_item_overrides_the_queue(client, fake_llm):
     assert response.json()["target_item_id"] == chosen["id"]
 
 
+def test_explicit_item_can_be_practised_before_it_is_due(client, fake_llm, db):
+    item = create_item(client)
+    row = db.get(LearningItem, item["id"])
+    row.next_review_at = utc_now() + timedelta(days=30)
+    db.commit()
+    fake_llm.push(drill_json())
+
+    response = client.post("/drills", json={"item_id": item["id"]})
+
+    assert response.status_code == 201, response.text
+    assert response.json()["target_item_id"] == item["id"]
+
+    # The item is still not due, so the queue finds nothing to review.
+    assert client.post("/drills", json={}).status_code == 404
+
+
 def test_no_due_items_returns_404(client, fake_llm):
     response = client.post("/drills", json={})
 

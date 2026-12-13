@@ -4,6 +4,8 @@ import re
 
 import pytest
 
+from app.drill_service import SUPPORTED_TARGET_TYPES
+
 _CYRILLIC = re.compile(r"[\u0400-\u04FF]")
 
 
@@ -231,6 +233,46 @@ def test_items_js_edits_and_deletes_items(client):
     )[0]
     assert "window.confirm(" in delete
     assert "method: \"DELETE\"" in delete
+
+
+def test_items_js_practises_only_supported_item_types(client):
+    body = client.get("/app/static/items.js").text
+
+    assert "const PRACTISE_TYPES = new Set([" in body
+    block = body.split("const PRACTISE_TYPES = new Set([", 1)[1].split(
+        "]);", 1
+    )[0]
+    practise_types = set(re.findall(r'"([a-z_]+)"', block))
+    assert practise_types == {
+        item_type.value for item_type in SUPPORTED_TARGET_TYPES
+    }
+
+    assert '"Practise"' in body
+    assert "`/app?item=${item.id}`" in body
+    assert "window.location.assign(" in body
+    assert 'item.status !== "archived"' in body
+    assert not _CYRILLIC.search(body)
+
+
+def test_app_js_starts_a_drill_for_a_requested_item(client):
+    body = client.get("/app/static/app.js").text
+
+    assert "let requestedItemId = null;" in body
+    assert "new URLSearchParams(window.location.search)" in body
+    assert 'params.get("item")' in body
+    assert 'window.history.replaceState(null, "", "/app")' in body
+    assert "requestedItemId = readRequestedItem();" in body
+    assert "item_id: itemId" in body
+    assert "reuse_existing: true" in body
+    assert "That item cannot be practised with text drills yet." in body
+    assert not _CYRILLIC.search(body)
+
+    start = body.split("async function startDrill()", 1)[1].split(
+        "\n}\n", 1
+    )[0]
+    assert "item_id" in start
+    assert "reuse_existing: true" in start
+    assert 'showScreen("drill")' in start
 
 
 def test_report_page_is_served(client):

@@ -46,6 +46,9 @@ const OUTCOME_SPEECH = {
 
 let currentDrillId = null;
 
+// Set when the items page asks for a drill on one specific word or phrase.
+let requestedItemId = null;
+
 // Voice input is a convenience layer over the text boxes. It never submits on
 // its own: the transcript is placed in the box for review and editing. The
 // same recorder serves the drill answer and the item intake box.
@@ -720,6 +723,8 @@ async function addItem() {
 }
 
 async function startDrill() {
+  const itemId = requestedItemId;
+  requestedItemId = null;
   setStatus("");
   resetVoice();
   stopSpeech();
@@ -729,7 +734,11 @@ async function startDrill() {
   try {
     const drill = await api("/drills", {
       method: "POST",
-      body: JSON.stringify({ reuse_existing: false }),
+      body: JSON.stringify(
+        itemId === null
+          ? { reuse_existing: false }
+          : { item_id: itemId, reuse_existing: true },
+      ),
     });
 
     currentDrillId = drill.id;
@@ -755,9 +764,14 @@ async function startDrill() {
     } else if (error.status === 404) {
       showScreen("start");
       ui.startNote.textContent =
-        "Nothing is due right now. Add a word or phrase above to practise " +
-        "it now, or come back when the next items are due.";
+        itemId === null
+          ? "Nothing is due right now. Add a word or phrase above to " +
+            "practise it now, or come back when the next items are due."
+          : "That word cannot be practised right now. Choose another word " +
+            "or start a drill.";
       ui.startNote.hidden = false;
+    } else if (error.status === 422) {
+      setStatus("That item cannot be practised with text drills yet.");
     } else if (error.status === 503) {
       setStatus("The language model is not configured yet.");
     } else {
@@ -972,5 +986,22 @@ async function registerServiceWorker() {
 }
 
 window.addEventListener("load", registerServiceWorker);
+
+function readRequestedItem() {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get("item");
+  if (!raw) {
+    return null;
+  }
+
+  window.history.replaceState(null, "", "/app");
+  const itemId = Number(raw);
+  return Number.isInteger(itemId) && itemId > 0 ? itemId : null;
+}
+
+requestedItemId = readRequestedItem();
+if (requestedItemId !== null) {
+  startDrill();
+}
 
 refreshDue();

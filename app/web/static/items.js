@@ -42,6 +42,18 @@ const STATUS_LABELS = {
   archived: "Archived",
 };
 
+// Mirrors SUPPORTED_TARGET_TYPES in app/drill_service.py; text drills do not
+// exist for pronunciation or topic items yet.
+const PRACTISE_TYPES = new Set([
+  "word",
+  "expression",
+  "collocation",
+  "idiom",
+  "phrasal_verb",
+  "grammar",
+  "personal_error",
+]);
+
 const STAGE_OPTIONS = Object.entries(STAGE_LABELS);
 const STATUS_OPTIONS = Object.entries(STATUS_LABELS);
 
@@ -164,6 +176,10 @@ function render() {
   ui.loadMore.hidden = !hasMore;
 }
 
+function canPractise(item) {
+  return item.status !== "archived" && PRACTISE_TYPES.has(item.item_type);
+}
+
 function buildCard(item) {
   const card = element("article", "item-card");
 
@@ -196,6 +212,14 @@ function buildCard(item) {
   card.append(element("p", "item-meta", meta.join(" · ")));
 
   const actions = element("div", "item-card-actions");
+  if (canPractise(item)) {
+    const practise = element("button", "primary", "Practise");
+    practise.type = "button";
+    practise.addEventListener("click", () => {
+      window.location.assign(`/app?item=${item.id}`);
+    });
+    actions.append(practise);
+  }
   const edit = element("button", "secondary", "Edit");
   edit.type = "button";
   edit.addEventListener("click", () => {

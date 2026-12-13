@@ -2,7 +2,7 @@
 
 // Bump the version suffix whenever the app shell changes so clients pick up
 // the new assets and the old cache is deleted on activate.
-const CACHE = "english-agent-shell-v12";
+const CACHE = "english-agent-shell-v13";
 
 // The offline shell. The report and items pages are included so their layout
 // still loads without a connection (their data still needs the API).
