@@ -50,6 +50,7 @@ _STAGE_ORDER = (
 
 
 def utc_now() -> datetime:
+    """Return the current time as an aware UTC datetime."""
     return datetime.now(UTC)
 
 
@@ -393,6 +394,7 @@ def _items_needing_attention(
 
 
 def _summary_message(total: int, items_reviewed: int) -> str:
+    """Build the one-line headline for the report."""
     if total == 0:
         return "No practice attempts were recorded this week."
     attempt_word = "attempt" if total == 1 else "attempts"

@@ -56,6 +56,7 @@ _FALSE_VALUES = {"0", "false", "no", "off"}
 
 
 def _env_bool(name: str, default: bool) -> bool:
+    """Read a boolean variable; blank or unset gives ``default``."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -82,10 +83,12 @@ def _parse_temperature(raw: str | None) -> tuple[str, float | None]:
 
 
 def _env_int(name: str, default: int) -> int:
+    """Read an integer variable, falling back to ``default`` when unset."""
     return int(os.getenv(name, str(default)))
 
 
 def _env_float(name: str, default: float) -> float:
+    """Read a float variable, falling back to ``default`` when unset."""
     return float(os.getenv(name, str(default)))
 
 
@@ -142,6 +145,7 @@ def get_settings() -> Settings:
 
 
 def _clamp_speed(value: float | None) -> float | None:
+    """Clamp playback speed to the 0.25-4.0 range providers accept."""
     if value is None:
         return None
     return min(4.0, max(0.25, value))

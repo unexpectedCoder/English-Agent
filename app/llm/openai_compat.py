@@ -42,6 +42,12 @@ class OpenAICompatibleClient:
         user: str,
         temperature: float | None = None,
     ) -> LLMCompletion:
+        """Call ``/chat/completions`` and return the raw assistant text.
+
+        Raises ``LLMTransportError`` for retryable failures,
+        ``LLMConfigError`` for missing config or rejected requests, and
+        ``LLMOutputError`` for unusable response envelopes.
+        """
         self._require_config()
 
         url = f"{self._settings.llm_base_url.rstrip('/')}/chat/completions"
@@ -87,9 +93,11 @@ class OpenAICompatibleClient:
             )
 
         if response.status_code >= 400:
+            # The body is omitted: it is returned to the client and can
+            # contain provider internals.
             raise LLMConfigError(
                 f"The LLM provider rejected the request with "
-                f"HTTP {response.status_code}: {body}"
+                f"HTTP {response.status_code}. Check the LLM settings."
             )
 
         try:
@@ -126,6 +134,7 @@ class OpenAICompatibleClient:
         return requested
 
     def _require_config(self) -> None:
+        """Raise ``LLMConfigError`` when the base URL or model is unset."""
         missing = [
             name
             for name, value in (

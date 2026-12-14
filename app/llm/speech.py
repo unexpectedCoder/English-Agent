@@ -54,6 +54,11 @@ class OpenAISpeechSynthesizer:
         self._http_client = http_client or httpx.Client()
 
     def synthesize(self, *, text: str) -> bytes:
+        """Return MP3 audio for ``text``.
+
+        Raises ``SpeechConfigError`` if unconfigured and ``SpeechError`` on
+        any provider failure.
+        """
         self._require_config()
 
         url = f"{self._base_url().rstrip('/')}/audio/speech"
@@ -96,16 +101,19 @@ class OpenAISpeechSynthesizer:
         return audio
 
     def _require_config(self) -> None:
+        """Raise ``SpeechConfigError`` unless a model and URL are set."""
         if not self._settings.tts_model or not self._base_url():
             raise SpeechConfigError(NOT_CONFIGURED_DETAIL)
 
     def _base_url(self) -> str:
+        """Return the TTS base URL, falling back to the LLM base URL."""
         base_url = self._settings.tts_base_url or self._settings.llm_base_url
         if not base_url.strip():
             raise SpeechConfigError(NOT_CONFIGURED_DETAIL)
         return base_url
 
     def _timeout_seconds(self) -> float:
+        """Return the TTS timeout, falling back to the LLM timeout."""
         if self._settings.tts_timeout_seconds is not None:
             return self._settings.tts_timeout_seconds
         return self._settings.llm_timeout_seconds

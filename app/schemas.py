@@ -169,6 +169,8 @@ class DrillTargetUsageRead(BaseModel):
 
 
 class DrillGrammarErrorRead(BaseModel):
+    """One grammar correction shown to the learner."""
+
     original: str
     correction: str
     explanation_en: str
@@ -176,6 +178,8 @@ class DrillGrammarErrorRead(BaseModel):
 
 
 class DrillVocabularyFeedbackRead(BaseModel):
+    """One vocabulary suggestion shown to the learner."""
+
     original: str
     suggestion: str
     priority: str

@@ -82,6 +82,11 @@ class OpenAITranscriber:
         filename: str,
         content_type: str,
     ) -> str:
+        """Return the transcript (possibly empty) for one audio clip.
+
+        Raises ``TranscriptionConfigError`` if unconfigured and
+        ``TranscriptionError`` on any provider failure.
+        """
         self._require_config()
 
         url = f"{self._base_url().rstrip('/')}/audio/transcriptions"
@@ -126,10 +131,12 @@ class OpenAITranscriber:
         return text
 
     def _require_config(self) -> None:
+        """Raise ``TranscriptionConfigError`` unless a model and URL are set."""
         if not self._settings.transcribe_model or not self._base_url():
             raise TranscriptionConfigError(NOT_CONFIGURED_DETAIL)
 
     def _base_url(self) -> str:
+        """Return the transcription base URL, falling back to the LLM one."""
         base_url = (
             self._settings.transcribe_base_url or self._settings.llm_base_url
         )
@@ -138,6 +145,7 @@ class OpenAITranscriber:
         return base_url
 
     def _timeout_seconds(self) -> float:
+        """Return the transcription timeout, falling back to the LLM one."""
         if self._settings.transcribe_timeout_seconds is not None:
             return self._settings.transcribe_timeout_seconds
         return self._settings.llm_timeout_seconds

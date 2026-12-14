@@ -38,6 +38,7 @@ class StructuredResult(Generic[ModelT]):
     problems: list[str] = field(default_factory=list)
 
     def metadata(self, **extra: Any) -> dict[str, Any]:
+        """Return a JSON-serialisable diagnostics dict, plus ``extra``."""
         data: dict[str, Any] = {
             "model": self.model,
             "attempts": self.attempts,
@@ -65,6 +66,7 @@ def extract_json_object(text: str) -> str:
 
 
 def _format_validation_error(exc: Exception) -> str:
+    """Summarise up to five validation problems as one line."""
     if isinstance(exc, ValidationError):
         problems = []
         for error in exc.errors()[:5]:
@@ -75,6 +77,7 @@ def _format_validation_error(exc: Exception) -> str:
 
 
 def _repair_message(problems: list[str], raw_output: str | None) -> str:
+    """Build the text appended to the prompt to request a corrected reply."""
     previous = (raw_output or "")[:_MAX_REPAIR_OUTPUT]
     return (
         "\n\n---\n"

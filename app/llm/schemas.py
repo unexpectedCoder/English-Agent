@@ -48,6 +48,8 @@ class TargetUsage(StrictModel):
 
 
 class GrammarError(StrictModel):
+    """A grammar correction with a one-sentence English explanation."""
+
     original: str = Field(min_length=1, max_length=300)
     correction: str = Field(min_length=1, max_length=300)
     explanation_en: str = Field(min_length=1, max_length=400)
@@ -62,6 +64,8 @@ class GrammarError(StrictModel):
 
 
 class VocabularyFeedback(StrictModel):
+    """A suggested better word or phrase for the learner's wording."""
+
     original: str = Field(min_length=1, max_length=300)
     suggestion: str = Field(min_length=1, max_length=300)
     priority: Priority = "low"
@@ -93,6 +97,7 @@ class EvaluationPayload(StrictModel):
 
     @model_validator(mode="after")
     def normalize(self) -> "EvaluationPayload":
+        """Force consistency: unused target is never correct or appropriate."""
         if not self.target_usage.used:
             self.target_usage.correct = False
             self.target_usage.appropriate = False
@@ -187,6 +192,7 @@ class QuickItemPayload(StrictModel):
 
     @model_validator(mode="after")
     def normalize(self) -> "QuickItemPayload":
+        """Require fields for valid input and blank them for rejected input."""
         if self.valid:
             if not (self.value or "").strip():
                 raise ValueError("value is required when valid is true")

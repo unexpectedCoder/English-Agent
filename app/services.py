@@ -45,6 +45,7 @@ _DEFAULT_SUCCESS_DAYS = 7
 
 
 def utc_now() -> datetime:
+    """Return the current time as an aware UTC datetime."""
     return datetime.now(UTC)
 
 
@@ -119,10 +120,11 @@ def update_item_after_attempt(
 
     _advance_stage(item, outcome)
 
-    if item.successful_uses >= 5 and item.strength >= 0.8:
-        item.status = LearningStatus.maintained
-    elif item.status != LearningStatus.archived:
-        item.status = LearningStatus.learning
+    if item.status != LearningStatus.archived:
+        if item.successful_uses >= 5 and item.strength >= 0.8:
+            item.status = LearningStatus.maintained
+        else:
+            item.status = LearningStatus.learning
 
     item.last_reviewed_at = now
     item.next_review_at = calculate_next_review(
@@ -155,6 +157,7 @@ def _advance_stage(item: LearningItem, outcome: AttemptOutcome) -> None:
 
 
 def _step(stage: LearningStage, direction: int) -> LearningStage:
+    """Move one rung up (+1) or down (-1), respecting the failure floor."""
     index = _STAGE_LADDER.index(stage)
     floor = _STAGE_LADDER.index(_FAILURE_FLOOR)
 

@@ -58,6 +58,7 @@ from app.models import (
     Drill,
     DrillStatus,
     LearningItem,
+    LearningItemType,
     LearningStage,
     LearningStatus,
 )
@@ -91,6 +92,7 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 @lru_cache(maxsize=1)
 def _llm_client_singleton() -> LLMClient:
+    """Build the shared LLM client once per process."""
     return OpenAICompatibleClient(get_settings())
 
 
@@ -104,6 +106,7 @@ LlmDep = Annotated[LLMClient, Depends(get_llm_client)]
 
 @lru_cache(maxsize=1)
 def _transcriber_singleton() -> Transcriber:
+    """Build the shared transcriber once per process."""
     return OpenAITranscriber(get_settings())
 
 
@@ -114,6 +117,7 @@ def get_transcriber() -> Transcriber:
 
 @lru_cache(maxsize=1)
 def _speech_singleton() -> SpeechSynthesizer:
+    """Build the shared speech synthesizer once per process."""
     return OpenAISpeechSynthesizer(get_settings())
 
 
@@ -211,6 +215,7 @@ async def llm_config_error_handler(
     request: Request,
     exc: LLMConfigError,
 ) -> JSONResponse:
+    """Report a missing or rejected LLM configuration as HTTP 503."""
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": str(exc)},
@@ -222,6 +227,7 @@ async def llm_error_handler(
     request: Request,
     exc: LLMError,
 ) -> JSONResponse:
+    """Report unusable model output as HTTP 502 with a fixed message."""
     return JSONResponse(
         status_code=status.HTTP_502_BAD_GATEWAY,
         content={
@@ -236,6 +242,7 @@ async def transcription_config_error_handler(
     request: Request,
     exc: TranscriptionConfigError,
 ) -> JSONResponse:
+    """Report unconfigured voice input as HTTP 503."""
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": NOT_CONFIGURED_DETAIL},
@@ -247,6 +254,7 @@ async def transcription_error_handler(
     request: Request,
     exc: TranscriptionError,
 ) -> JSONResponse:
+    """Report a transcription provider failure as HTTP 503."""
     # The provider's reply is intentionally discarded; only this fixed
     # English notice reaches the learner.
     return JSONResponse(
@@ -256,6 +264,7 @@ async def transcription_error_handler(
 
 
 def utc_now() -> datetime:
+    """Return the current time as an aware UTC datetime."""
     return datetime.now(UTC)
 
 
@@ -457,9 +466,16 @@ def create_item(
     db: DbDep,
 ) -> LearningItemRead:
     """Create a new learning item, scheduled for review immediately."""
+    value = payload.value.strip()
+    if not value:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Item text cannot be empty.",
+        )
+
     item = LearningItem(
         item_type=payload.item_type,
-        value=payload.value.strip(),
+        value=value,
         definition_en=payload.definition_en,
         explanation_en=payload.explanation_en,
         pattern=payload.pattern,
@@ -542,7 +558,7 @@ def quick_add_item(
 def list_items(
     db: DbDep,
     q: str | None = Query(default=None, min_length=1),
-    item_type: str | None = None,
+    item_type: LearningItemType | None = None,
     learning_status: LearningStatus | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -601,6 +617,13 @@ def update_item(
         raise HTTPException(status_code=404, detail="Learning item not found.")
 
     changes = payload.model_dump(exclude_unset=True)
+
+    for required in ("status", "source"):
+        if required in changes and changes[required] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{required} cannot be null.",
+            )
 
     if "value" in changes:
         new_value = changes["value"]

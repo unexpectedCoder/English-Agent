@@ -80,18 +80,26 @@ class DrillError(Exception):
 
 
 class DrillNotFoundError(DrillError):
+    """The drill or target item does not exist (HTTP 404)."""
+
     status_code = 404
 
 
 class UnsupportedTargetError(DrillError):
+    """The requested item type, exercise or mode is unsupported (HTTP 422)."""
+
     status_code = 422
 
 
 class DrillStateError(DrillError):
+    """The drill is in a state that forbids the action (HTTP 409)."""
+
     status_code = 409
 
 
 class ResponseTooShortError(DrillError):
+    """The answer has too few words to assess (HTTP 422)."""
+
     status_code = 422
 
 
@@ -104,6 +112,7 @@ class GenerationResult:
 
 
 def utc_now() -> datetime:
+    """Return the current time as an aware UTC datetime."""
     return datetime.now(UTC)
 
 
@@ -311,8 +320,8 @@ def submit_response(
     )
     if word_count < settings.drill_min_response_words:
         raise ResponseTooShortError(
-            "The response is too short to assess. Please answer in at least "
-            "two sentences."
+            "The response is too short to assess. Please write at least "
+            f"{settings.drill_min_response_words} words."
         )
 
     drill.response_text = text
@@ -484,10 +493,10 @@ def _resolve_usage_mode(
         return TargetUsageMode.prompted
     try:
         return TargetUsageMode(raw)
-    except ValueError:
+    except ValueError as exc:
         raise UnsupportedTargetError(
             "target_usage_mode must be 'auto', 'prompted' or 'spontaneous'."
-        )
+        ) from exc
 
 
 def _find_reusable_drill(
@@ -497,6 +506,7 @@ def _find_reusable_drill(
     exercise_type: str,
     target_usage_mode: TargetUsageMode,
 ) -> Drill | None:
+    """Return the newest unexpired, unanswered drill matching the request."""
     statement = (
         select(Drill)
         .where(
@@ -513,6 +523,7 @@ def _find_reusable_drill(
 
 
 def _recent_prompts(db: Session, item_id: int) -> list[str]:
+    """Return the item's latest prompts, oldest first, to avoid repeats."""
     statement = (
         select(Drill.prompt_en)
         .where(
@@ -620,6 +631,7 @@ def _persist_failed_generation(
     settings: Settings,
     exc: LLMError,
 ) -> None:
+    """Store a ``failed`` drill row so broken model output stays debuggable."""
     context = {
         "provider": "openai_compatible",
         "stage": "generation",
@@ -649,12 +661,14 @@ def _persist_failed_generation(
 
 
 def _default_not_assessable_reason(drill: Drill) -> str:
+    """Fallback learner-facing reason when the model gave none."""
     if drill.target_usage_mode == TargetUsageMode.spontaneous:
         return "The target did not appear in the answer."
     return "The answer could not be assessed."
 
 
 def _top_grammar_error(evaluation: EvaluationPayload) -> str | None:
+    """Format the highest-priority grammar error as ``original → correction``."""
     if not evaluation.grammar_errors:
         return None
     rank = {"high": 0, "medium": 1, "low": 2}
@@ -663,6 +677,7 @@ def _top_grammar_error(evaluation: EvaluationPayload) -> str | None:
 
 
 def _merge_context(drill: Drill, extra: dict) -> None:
+    """Merge ``extra`` into the drill's JSON diagnostics column."""
     try:
         data = json.loads(drill.llm_context_json or "{}")
     except json.JSONDecodeError:
@@ -672,6 +687,7 @@ def _merge_context(drill: Drill, extra: dict) -> None:
 
 
 def _truncate(value: str | None, limit: int = _MAX_STORED_TEXT) -> str | None:
+    """Cap stored text at ``limit`` characters, passing ``None`` through."""
     if value is None:
         return None
     return value[:limit]
